@@ -1,5 +1,6 @@
 :root {
   --navy: #1b2560;
+  --navy-ink: #10163a;
   --blue: #1f7cc4;
   --blue-light: #eaf4fc;
   --bg: #f5f7fa;
@@ -14,18 +15,28 @@
   --warning: #b7791f;
   --warning-bg: #fff6e0;
   --radius: 8px;
+
+  /* Two families, clearly distinct roles: Plex Sans carries every word on the page; Plex Mono
+     is reserved for anything that's a precise figure rather than prose - quote/CVN numbers,
+     rates, quantities (see .mono) - so a reader can tell "this is an exact value" on sight,
+     the same way a printed cost sheet sets its numbers apart from its labels. Both fall back
+     to the system stack if the office network can't reach Google Fonts. */
+  --font-sans: "IBM Plex Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
 
 body {
   margin: 0;
-  font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  font-family: var(--font-sans);
   background: var(--bg);
   color: var(--text);
 }
 
 a { color: var(--blue); }
+
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 .app-shell { display: flex; min-height: 100vh; }
 
@@ -38,7 +49,7 @@ a { color: var(--blue); }
   padding: 20px 0;
   flex-shrink: 0;
 }
-.sidebar .brand { padding: 0 20px 20px; font-weight: 700; font-size: 15px; border-bottom: 1px solid rgba(255,255,255,0.15); margin-bottom: 12px; }
+.sidebar .brand { padding: 0 20px 20px; font-weight: 600; font-size: 15px; letter-spacing: 0.01em; border-bottom: 1px solid rgba(255,255,255,0.15); margin-bottom: 12px; }
 .sidebar .brand-logo { display: block; height: 32px; margin-bottom: 10px; }
 .sidebar .brand small { display: block; font-weight: 400; opacity: 0.7; font-size: 11px; margin-top: 4px; }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
@@ -76,7 +87,9 @@ a { color: var(--blue); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-th { color: var(--text-muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+/* The header rule carries more weight than a row divider - it's the one line separating what a
+   column means from the values in it, so it does real structural work rather than decorating. */
+thead th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 2px solid var(--navy); padding-bottom: 9px; }
 tr:hover td { background: var(--blue-light); }
 
 .btn {
@@ -143,12 +156,18 @@ tr:hover td { background: var(--blue-light); }
 .searchable-select-option.highlighted { background: var(--blue-light); }
 .searchable-select-option.selected { font-weight: 600; }
 
-.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.badge.pending { background: var(--warning-bg); color: var(--warning); }
-.badge.approved { background: var(--success-bg); color: var(--success); }
-.badge.rejected { background: var(--danger-bg); color: var(--danger); }
-.badge.draft { background: #eef0f4; color: var(--text-muted); }
-.badge.sent { background: var(--blue-light); color: var(--blue); }
+/* A quote's status is a stage in one real sequence (Draft -> Pending -> Approved -> Sent ->
+   Converted/Locked, with Rejected/Lost as terminal branches) - so each badge leads with a small
+   dot marking "this is a stage," not just a tinted pill repeating the same shape as every other
+   SaaS status chip. Text stays ink-colored (not tinted-on-tinted) so it reads as a precise label
+   first and a color second. */
+.badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #eef0f4; color: var(--text); border: 1px solid var(--border); }
+.badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.badge.pending { color: var(--warning); border-color: #f0dca7; background: var(--warning-bg); }
+.badge.approved { color: var(--success); border-color: #bfe3c9; background: var(--success-bg); }
+.badge.rejected { color: var(--danger); border-color: #f3c6c0; background: var(--danger-bg); }
+.badge.draft { color: var(--text-muted); border-color: var(--border); background: #eef0f4; }
+.badge.sent { color: var(--blue); border-color: #bfe0f5; background: var(--blue-light); }
 
 .alert { padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 14px; }
 .alert.error { background: var(--danger-bg); color: var(--danger); }
@@ -166,7 +185,7 @@ tr:hover td { background: var(--blue-light); }
 
 .muted { color: var(--text-muted); }
 .right { text-align: right; }
-.mono { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(15,20,35,0.45);
@@ -194,6 +213,14 @@ tr:hover td { background: var(--blue-light); }
 }
 .highlight-stats .stat-tile .stat-label { font-size: 11px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; }
 .highlight-stats .stat-tile .stat-value { font-size: 15px; font-weight: 700; color: var(--navy); margin-top: 2px; }
+
+/* The CVN is the one artifact this whole app exists to produce - a permanent, irrevocable
+   record, not another status to glance past. A plain navy rule (rather than a tinted alert
+   box) and the number set in mono at display size read as a printed certificate rather than
+   a notice, which is the point: this is the thing that doesn't change again. */
+.cvn-panel { border: 1px solid var(--border); border-top: 3px solid var(--navy); border-radius: var(--radius); background: var(--panel); padding: 18px 20px; }
+.cvn-panel .cvn-heading { font-weight: 600; color: var(--navy-ink); }
+.cvn-panel .cvn-number { font-family: var(--font-mono); font-size: 20px; font-weight: 600; color: var(--navy-ink); letter-spacing: 0.01em; }
 
 /* --- Phone/tablet layout --- */
 .hamburger-btn { display: none; }

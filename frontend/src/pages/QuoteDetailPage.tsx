@@ -1546,14 +1546,14 @@ export function QuoteDetailPage() {
       </div>
 
       {quote.locked && (
-        <div className="panel" style={{ background: 'var(--blue-light)', borderColor: 'var(--blue)' }}>
-          <strong>Locked &amp; Finalized</strong> - pricing is irrevocable.
-          <div className="form-grid" style={{ marginTop: 8 }}>
+        <div className="cvn-panel" style={{ marginBottom: 20 }}>
+          <span className="cvn-heading">Locked &amp; Finalized</span> - pricing is irrevocable.
+          <div className="form-grid" style={{ marginTop: 10 }}>
             <div>
               <div className="muted" style={{ fontSize: 12 }}>
                 Cost Verification Number (CVN)
               </div>
-              <strong>{quote.finalReferenceNo}</strong>
+              <span className="cvn-number">{quote.finalReferenceNo}</span>
             </div>
             <div>
               <div className="muted" style={{ fontSize: 12 }}>
