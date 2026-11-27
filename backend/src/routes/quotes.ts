@@ -358,6 +358,66 @@ quotesRouter.get('/:id/cost-check', async (req, res) => {
   res.json({ hasChanged, currency, oldTotal, newTotal, deltaAbs, deltaPct, lines: lineResults });
 });
 
+// Lets a Supervisor/Admin/Finance Manager see what this same customer was quoted before, for
+// the same product(s) as this quote, right on the quote page - a quick reference for the
+// approval decision instead of a separate report. Same allow-list as the cost breakup/drift
+// above: any other role gets an empty array, never a leak of another quote's pricing.
+quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
+  if (!COST_CHECK_ALLOWED_ROLES.includes(req.user!.role)) return res.json([]);
+
+  const quoteId = Number(req.params.id);
+  const quote = await prisma.quote.findUnique({
+    where: { id: quoteId },
+    include: { lines: { include: { segments: { select: { productId: true } } } } },
+  });
+  if (!quote) return res.status(404).json({ error: 'Not found' });
+
+  const productIds = [...new Set(quote.lines.flatMap((l) => l.segments.map((s) => s.productId)))];
+  if (productIds.length === 0) return res.json([]);
+
+  const segments = await prisma.quoteLineSegment.findMany({
+    where: {
+      productId: { in: productIds },
+      quoteLine: { quote: { customerId: quote.customerId, status: { not: 'DRAFT' }, id: { not: quoteId } } },
+    },
+    include: {
+      product: { select: { code: true } },
+      quoteLine: { include: { quote: { select: { quoteNo: true, currency: true, createdAt: true } } } },
+      items: { include: { itemType: true } },
+    },
+  });
+
+  const rows: {
+    date: Date;
+    quoteNo: string;
+    productCode: string;
+    itemType: string;
+    size: string;
+    color: string;
+    currency: string;
+    ratePerKg: number | null;
+    ratePerPiece: number | null;
+  }[] = [];
+  for (const seg of segments) {
+    const q = seg.quoteLine.quote;
+    for (const item of seg.items) {
+      const b: CostingBreakup | null = item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
+      rows.push({
+        date: q.createdAt,
+        quoteNo: q.quoteNo,
+        productCode: seg.product.code,
+        itemType: item.itemType.name,
+        size: `${item.widthCm}x${item.lengthCm}`,
+        color: seg.quoteLine.color,
+        currency: q.currency,
+        ratePerKg: b?.ratePerKg?.[q.currency] ?? null,
+        ratePerPiece: b?.ratePerPiece?.[q.currency] ?? null,
+      });
+    }
+  }
+  res.json(rows.sort((a, b) => b.date.getTime() - a.date.getTime()));
+});
+
 const applyRevisedCostsSchema = z.object({
   accepted: z.array(z.object({ segmentId: z.number().int().positive(), keys: z.array(z.string()) })),
 });

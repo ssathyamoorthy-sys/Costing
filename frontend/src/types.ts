@@ -293,6 +293,18 @@ export interface CostCheckResult {
   lines: CostCheckLine[];
 }
 
+export interface CustomerPricingHistoryRow {
+  date: string;
+  quoteNo: string;
+  productCode: string;
+  itemType: string;
+  size: string;
+  color: string;
+  currency: Currency;
+  ratePerKg: number | null;
+  ratePerPiece: number | null;
+}
+
 export interface QuoteLine {
   id: number;
   quoteId: number;

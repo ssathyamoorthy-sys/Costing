@@ -5,6 +5,7 @@ import type {
   AiMatchRef,
   CostCheckResult,
   CostingBreakup,
+  CustomerPricingHistoryRow,
   ExtractionResult,
   HsnCode,
   Incoterm,
@@ -252,6 +253,7 @@ export function QuoteDetailPage() {
   const costDriftModalShownForRef = useRef<number | null>(null);
   const [acceptedComponents, setAcceptedComponents] = useState<Record<number, Set<string>>>({});
   const [applyingRevisedCosts, setApplyingRevisedCosts] = useState(false);
+  const [pricingHistory, setPricingHistory] = useState<CustomerPricingHistoryRow[]>([]);
   const [duplicating, setDuplicating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
@@ -330,6 +332,12 @@ export function QuoteDetailPage() {
             setCostDriftModalOpen(true);
           }
         })
+        .catch(() => {});
+      // Same visibility rule as the cost breakup/drift above - a quick reference for the
+      // approval decision, never sent to a Merchandiser.
+      api
+        .get<CustomerPricingHistoryRow[]>(`/quotes/${id}/customer-pricing-history`)
+        .then(setPricingHistory)
         .catch(() => {});
     }
   }
@@ -1821,6 +1829,47 @@ export function QuoteDetailPage() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {(isSupervisor || isFinanceManager) && pricingHistory.length > 0 && (
+        <div className="panel" style={{ marginBottom: 14, overflowX: 'auto' }}>
+          <h4 style={{ margin: '0 0 8px' }}>Customer pricing history</h4>
+          <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 8 }}>
+            What {quote.customer.name} was previously quoted for the same product(s), most recent first - for
+            comparison before approving this quote.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Quote No</th>
+                <th>Product</th>
+                <th>Item</th>
+                <th>Size (cm)</th>
+                <th>Color</th>
+                <th className="right">Rate/Kg</th>
+                <th className="right">Rate/Pc</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pricingHistory.map((r, i) => {
+                const rowSymbol = CURRENCY_SYMBOL[r.currency] || '';
+                return (
+                  <tr key={i}>
+                    <td className="muted">{new Date(r.date).toLocaleDateString()}</td>
+                    <td className="mono">{r.quoteNo}</td>
+                    <td>{r.productCode}</td>
+                    <td>{r.itemType}</td>
+                    <td>{r.size}</td>
+                    <td>{r.color}</td>
+                    <td className="right mono">{r.ratePerKg != null ? `${rowSymbol}${r.ratePerKg.toFixed(4)}` : '-'}</td>
+                    <td className="right mono">{r.ratePerPiece != null ? `${rowSymbol}${r.ratePerPiece.toFixed(4)}` : '-'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
