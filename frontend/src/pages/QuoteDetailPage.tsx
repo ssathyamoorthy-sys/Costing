@@ -518,6 +518,13 @@ export function QuoteDetailPage() {
     !pricingLocked &&
     ((quote.status === 'DRAFT' && isOwner && isMerchandiser) ||
       (isSupervisor && ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'].includes(quote.status)));
+  const canSubmit = quote.status === 'DRAFT' && isOwner && (isMerchandiser || isSupervisor) && quote.lines.length > 0;
+  const canApproveOrReject = quote.status === 'PENDING_APPROVAL' && isSupervisor;
+  const canMarkSent = quote.status === 'APPROVED';
+  const canLock = (isSupervisor || isFinanceManager) && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
+  const canRecordOutcome = quote.status === 'SENT' && (isOwner || isSupervisor);
+  const hasWorkflowActions = canSubmit || canApproveOrReject || canMarkSent || canLock || canRecordOutcome;
+  const canSaveAsTemplate = canEditLines && quote.lines.length > 0;
   const currency = quote.currency;
   const symbol = CURRENCY_SYMBOL[currency] || '';
 
@@ -1371,92 +1378,104 @@ export function QuoteDetailPage() {
             </p>
           )}
         </div>
-        <div className="tag-row">
-          {quote.status === 'DRAFT' && isOwner && (isMerchandiser || isSupervisor) && quote.lines.length > 0 && (
-            <button className="btn primary" onClick={submitQuote}>
-              Submit for approval
-            </button>
+        <div className="action-bar">
+          {hasWorkflowActions && (
+            <div className="action-group">
+              {canSubmit && (
+                <button className="btn primary" onClick={submitQuote}>
+                  Submit for approval
+                </button>
+              )}
+              {canApproveOrReject && (
+                <>
+                  <button className="btn success" onClick={approveQuote}>
+                    Approve
+                  </button>
+                  <button className="btn danger" onClick={rejectQuote}>
+                    Reject
+                  </button>
+                </>
+              )}
+              {canMarkSent && (
+                <button className="btn primary" onClick={markSent}>
+                  Mark as sent to customer
+                </button>
+              )}
+              {canLock && (
+                <button className="btn primary" onClick={lockQuote} title="Generates a permanent Cost Verification Number (CVN) and freezes pricing for good">
+                  Lock &amp; Finalize
+                </button>
+              )}
+              {canRecordOutcome && (
+                <>
+                  <button className="btn success" onClick={() => setEnquiryStatus('CONVERTED_TO_ORDER')}>
+                    Converted to Order
+                  </button>
+                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_PRICE')}>
+                    Lost - Price
+                  </button>
+                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_MOQ')}>
+                    Lost - MOQ
+                  </button>
+                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_LEAD_TIME')}>
+                    Lost - Lead Time
+                  </button>
+                </>
+              )}
+            </div>
           )}
-          {quote.status === 'PENDING_APPROVAL' && isSupervisor && (
-            <>
-              <button className="btn success" onClick={approveQuote}>
-                Approve
+          <div className="action-group">
+            <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/pdf`, `${quote.quoteNo}.pdf`)}>
+              Download PDF
+            </button>
+            <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/xlsx`, `${quote.quoteNo}.xlsx`)}>
+              Download Excel
+            </button>
+            {(isSupervisor || isFinanceManager) && (
+              <button
+                className="btn"
+                onClick={() => openBinary(`/quotes/${quote.id}/xlsx-detailed`, `${quote.quoteNo}-detailed.xlsx`)}
+                title="Full cost build-up as live Excel formulas, one sheet per item"
+              >
+                Download Excel (with formulas)
               </button>
-              <button className="btn danger" onClick={rejectQuote}>
-                Reject
+            )}
+            {isSupervisor && !pricingLocked && (
+              <label className={`btn${importing ? ' disabled' : ''}`} style={{ cursor: importing ? 'default' : 'pointer' }}>
+                {importing ? 'Uploading...' : 'Upload revised cost sheet'}
+                <input type="file" accept=".xlsx" onChange={handleCostSheetUpload} disabled={importing} style={{ display: 'none' }} />
+              </label>
+            )}
+          </div>
+          {(canSaveAsTemplate || canDuplicate) && (
+            <div className="action-group">
+              {canSaveAsTemplate && (
+                <button className="btn" onClick={saveQuoteAsTemplateGroup} title="Save every set in this quote as one named, reusable recipe">
+                  Save quote as template
+                </button>
+              )}
+              {canDuplicate && (
+                <button
+                  className="btn"
+                  onClick={duplicateQuote}
+                  disabled={duplicating}
+                  title="Create a new DRAFT quote with every Set/Segment/Item copied from this one"
+                >
+                  {duplicating ? 'Duplicating...' : 'Duplicate quote'}
+                </button>
+              )}
+            </div>
+          )}
+          <div className="action-group">
+            <button className="btn" onClick={() => navigate('/quotes')}>
+              Back to list
+            </button>
+            {isSupervisor && (
+              <button className="btn danger" onClick={deleteQuote}>
+                Delete quote
               </button>
-            </>
-          )}
-          {quote.status === 'APPROVED' && (
-            <button className="btn primary" onClick={markSent}>
-              Mark as sent to customer
-            </button>
-          )}
-          {(isSupervisor || isFinanceManager) && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked && (
-            <button className="btn primary" onClick={lockQuote} title="Generates a permanent Cost Verification Number (CVN) and freezes pricing for good">
-              Lock &amp; Finalize
-            </button>
-          )}
-          {quote.status === 'SENT' && (isOwner || isSupervisor) && (
-            <>
-              <button className="btn success" onClick={() => setEnquiryStatus('CONVERTED_TO_ORDER')}>
-                Converted to Order
-              </button>
-              <button className="btn danger" onClick={() => setEnquiryStatus('LOST_PRICE')}>
-                Lost - Price
-              </button>
-              <button className="btn danger" onClick={() => setEnquiryStatus('LOST_MOQ')}>
-                Lost - MOQ
-              </button>
-              <button className="btn danger" onClick={() => setEnquiryStatus('LOST_LEAD_TIME')}>
-                Lost - Lead Time
-              </button>
-            </>
-          )}
-          <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/pdf`, `${quote.quoteNo}.pdf`)}>
-            Download PDF
-          </button>
-          <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/xlsx`, `${quote.quoteNo}.xlsx`)}>
-            Download Excel
-          </button>
-          {(isSupervisor || isFinanceManager) && (
-            <button
-              className="btn"
-              onClick={() => openBinary(`/quotes/${quote.id}/xlsx-detailed`, `${quote.quoteNo}-detailed.xlsx`)}
-              title="Full cost build-up as live Excel formulas, one sheet per item"
-            >
-              Download Excel (with formulas)
-            </button>
-          )}
-          {isSupervisor && !pricingLocked && (
-            <label className={`btn${importing ? ' disabled' : ''}`} style={{ cursor: importing ? 'default' : 'pointer' }}>
-              {importing ? 'Uploading...' : 'Upload revised cost sheet'}
-              <input type="file" accept=".xlsx" onChange={handleCostSheetUpload} disabled={importing} style={{ display: 'none' }} />
-            </label>
-          )}
-          {canEditLines && quote.lines.length > 0 && (
-            <button className="btn" onClick={saveQuoteAsTemplateGroup} title="Save every set in this quote as one named, reusable recipe">
-              Save quote as template
-            </button>
-          )}
-          {canDuplicate && (
-            <button
-              className="btn"
-              onClick={duplicateQuote}
-              disabled={duplicating}
-              title="Create a new DRAFT quote with every Set/Segment/Item copied from this one"
-            >
-              {duplicating ? 'Duplicating...' : 'Duplicate quote'}
-            </button>
-          )}
-          <button className="btn" onClick={() => navigate('/quotes')}>
-            Back to list
-          </button>
-          {isSupervisor && (
-            <button className="btn danger" onClick={deleteQuote}>
-              Delete quote
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
 

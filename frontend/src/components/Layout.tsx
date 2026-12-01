@@ -1,27 +1,58 @@
 import { Link, NavLink, Outlet } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { api } from '../api';
 import type { Notification, Role } from '../types';
 
-const NAV: { to: string; label: string; roles: Role[] }[] = [
-  { to: '/', label: 'Dashboard', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'FINANCE_MANAGER'] },
-  { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'FINANCE_MANAGER'] },
-  { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER'] },
-  { to: '/raw-materials', label: 'Raw Material Master', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE'] },
-  { to: '/products', label: 'Product Master', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/customers', label: 'Customer Master', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/item-types', label: 'Item Types (Stitching/Packing)', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/processing-charges', label: 'Processing Charges', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/scenario-rules', label: 'Scenario Rules', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/accessory-types', label: 'Accessory Types', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/hsn-codes', label: 'HSN Master (DBK/ROSCTL)', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/exchange-rates', label: 'Exchange Rates', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/general-settings', label: 'General Mapping', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/users', label: 'User Rights', roles: ['ADMIN'] },
-  { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
-  { to: '/notifications', label: 'Notifications', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'FINANCE_MANAGER'] },
+const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'FINANCE_MANAGER'];
+
+// Grouped by what each page is for, so the ten master-data pages stop burying Quotes and
+// Reports in one flat list. A section's heading only renders if the role can see at least one
+// page in it.
+const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; roles: Role[] }[] }[] = [
+  {
+    title: null,
+    items: [
+      { to: '/', label: 'Dashboard', roles: ALL_ROLES },
+      { to: '/notifications', label: 'Notifications', roles: ALL_ROLES },
+    ],
+  },
+  {
+    title: 'Quoting',
+    items: [
+      { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'FINANCE_MANAGER'] },
+      { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER'] },
+      { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
+    ],
+  },
+  {
+    title: 'Masters',
+    items: [
+      { to: '/raw-materials', label: 'Raw Material Master', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE'] },
+      { to: '/products', label: 'Product Master', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/customers', label: 'Customer Master', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/item-types', label: 'Item Types (Stitching/Packing)', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/processing-charges', label: 'Processing Charges', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/scenario-rules', label: 'Scenario Rules', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/accessory-types', label: 'Accessory Types', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/hsn-codes', label: 'HSN Master (DBK/ROSCTL)', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/exchange-rates', label: 'Exchange Rates', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/general-settings', label: 'General Mapping', roles: ['ADMIN', 'SUPERVISOR'] },
+    ],
+  },
+  {
+    title: 'Administration',
+    items: [{ to: '/users', label: 'User Rights', roles: ['ADMIN'] }],
+  },
 ];
+
+const ROLE_LABELS: Record<Role, string> = {
+  ADMIN: 'Administrator',
+  SUPERVISOR: 'Supervisor',
+  PURCHASE: 'Purchase',
+  MERCHANDISER: 'Merchandiser',
+  FINANCE_MANAGER: 'Finance Manager',
+};
 
 export function Layout() {
   const { user, logout } = useAuth();
@@ -58,15 +89,26 @@ export function Layout() {
           <small>Adwaith Lakshmi Industries</small>
         </div>
         <nav>
-          {NAV.filter((item) => item.roles.includes(user.role)).map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.to === '/'} onClick={() => setMobileNavOpen(false)}>
-              {item.label}
-              {item.to === '/notifications' && unread > 0 ? ` (${unread})` : ''}
-            </NavLink>
-          ))}
+          {NAV_SECTIONS.map((section) => {
+            const items = section.items.filter((item) => item.roles.includes(user.role));
+            if (items.length === 0) return null;
+            return (
+              <Fragment key={section.title ?? 'top'}>
+                {section.title && <div className="nav-section">{section.title}</div>}
+                {items.map((item) => (
+                  <NavLink key={item.to} to={item.to} end={item.to === '/'} onClick={() => setMobileNavOpen(false)}>
+                    {item.label}
+                    {item.to === '/notifications' && unread > 0 && <span className="nav-count">{unread}</span>}
+                  </NavLink>
+                ))}
+              </Fragment>
+            );
+          })}
         </nav>
         <div className="footer">
-          {user.name} · {user.role}
+          {user.name}
+          <br />
+          {ROLE_LABELS[user.role]}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, alignItems: 'flex-start' }}>
             <Link className="btn small" to="/change-password" style={{ whiteSpace: 'nowrap' }} onClick={() => setMobileNavOpen(false)}>
               Change password
@@ -87,7 +129,8 @@ export function Layout() {
           </div>
           <div className="user-chip">
             {unread > 0 && <span className="notif-dot" title={`${unread} unread notifications`} />}
-            {user.username}
+            <strong>{user.name}</strong>
+            <span className="user-role">{ROLE_LABELS[user.role]}</span>
           </div>
         </div>
         <div className="content">

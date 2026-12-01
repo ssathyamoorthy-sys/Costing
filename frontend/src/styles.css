@@ -36,10 +36,29 @@ body {
 
 a { color: var(--blue); }
 
+/* Form controls don't inherit the page font by default - without this every button and input
+   stays in the OS font regardless of what body sets. */
+button, input, select, textarea { font-family: inherit; }
+
+/* Baseline for any control not already inside a styled wrapper (.field, .searchable-select) -
+   e.g. the filter bars above list tables. :where() keeps specificity at zero so every existing
+   scoped rule and inline width still wins. */
+:where(input:not([type="checkbox"], [type="radio"], [type="file"]), select, textarea) {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  background: #fff;
+  color: var(--text);
+}
+
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 .app-shell { display: flex; min-height: 100vh; }
 
+/* Pinned to the viewport on desktop (the nav list scrolls inside it if it's taller than the
+   window) - otherwise on a long quote page the whole sidebar scrolls away with the content,
+   and Log out sits below the fold on a laptop-height screen. */
 .sidebar {
   width: 220px;
   background: var(--navy);
@@ -48,19 +67,29 @@ a { color: var(--blue); }
   flex-direction: column;
   padding: 20px 0;
   flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  height: 100vh;
 }
 .sidebar .brand { padding: 0 20px 20px; font-weight: 600; font-size: 15px; letter-spacing: 0.01em; border-bottom: 1px solid rgba(255,255,255,0.15); margin-bottom: 12px; }
 .sidebar .brand-logo { display: block; height: 32px; margin-bottom: 10px; }
 .sidebar .brand small { display: block; font-weight: 400; opacity: 0.7; font-size: 11px; margin-top: 4px; }
-.sidebar nav { display: flex; flex-direction: column; gap: 2px; }
+.sidebar nav { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .sidebar nav a {
   color: rgba(255,255,255,0.85);
   text-decoration: none;
-  padding: 10px 20px;
+  padding: 8px 20px;
   font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-left: 3px solid transparent;
 }
-.sidebar nav a:hover, .sidebar nav a.active { background: rgba(255,255,255,0.12); color: #fff; }
-.sidebar .footer { margin-top: auto; padding: 12px 20px; font-size: 12px; opacity: 0.75; }
+.sidebar nav a:hover { background: rgba(255,255,255,0.08); color: #fff; }
+.sidebar nav a.active { background: rgba(255,255,255,0.12); color: #fff; border-left-color: var(--blue); }
+.sidebar .nav-section { padding: 12px 23px 4px; font-size: 11px; font-weight: 600; color: rgba(255,255,255,0.5); }
+.sidebar .nav-count { background: var(--danger); color: #fff; font-size: 11px; font-weight: 600; border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
+.sidebar .footer { padding: 12px 20px 0; font-size: 12px; opacity: 0.75; border-top: 1px solid rgba(255,255,255,0.15); flex-shrink: 0; }
 .sidebar .footer button { margin-top: 8px; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -72,8 +101,11 @@ a { color: var(--blue); }
   align-items: center;
   justify-content: space-between;
 }
-.topbar h1 { font-size: 18px; margin: 0; }
+/* The app name already sits in the sidebar brand right beside this on desktop - only shown on
+   phone/tablet (below), where the sidebar is hidden behind the menu button. */
+.topbar h1 { font-size: 18px; margin: 0; display: none; }
 .topbar .user-chip { font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 10px; }
+.topbar .user-chip strong { color: var(--text); font-weight: 600; }
 
 .content { padding: 24px; flex: 1; overflow: auto; }
 
@@ -103,6 +135,8 @@ tr:hover td { background: var(--blue-light); }
   border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
 }
 .btn:hover { background: var(--blue-light); }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
@@ -110,6 +144,10 @@ tr:hover td { background: var(--blue-light); }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn.danger:hover { background: #a3352a; }
 .btn.success { background: var(--success); border-color: var(--success); color: #fff; }
+/* For recording a negative outcome (Lost - Price, etc.) rather than destroying anything -
+   solid red stays reserved for the genuinely irreversible actions (Delete, Reject). */
+.btn.danger-ghost { background: #fff; border-color: #f3c6c0; color: var(--danger); }
+.btn.danger-ghost:hover { background: var(--danger-bg); }
 .btn:disabled, .btn.disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.small { padding: 4px 10px; font-size: 12px; }
 
@@ -198,6 +236,14 @@ tr:hover td { background: var(--blue-light); }
 
 .tag-row { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* A long row of actions split into what they're for (workflow / documents / tools / leave),
+   so the one button that moves the quote forward isn't lost among eleven others. */
+/* Groups separated by space alone (tight within a group, wide between) - a divider line can't
+   know where the row wraps, and would end up dangling at the start of the next line. */
+.action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; }
+.action-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.toolbar > .action-bar { flex-basis: 100%; }
+
 .line-card { border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 14px; }
 .line-card .line-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .breakup-table td:last-child, .breakup-table th:last-child { text-align: right; }
@@ -211,8 +257,12 @@ tr:hover td { background: var(--blue-light); }
   padding: 8px 12px;
   min-width: 110px;
 }
-.highlight-stats .stat-tile .stat-label { font-size: 11px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; }
-.highlight-stats .stat-tile .stat-value { font-size: 15px; font-weight: 700; color: var(--navy); margin-top: 2px; }
+.highlight-stats .stat-tile .stat-label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+.highlight-stats .stat-tile .stat-value { font-size: 15px; font-weight: 700; color: var(--navy); margin-top: 2px; font-variant-numeric: tabular-nums; }
+/* A zero means nothing needs doing - it shouldn't carry the same weight as a tile with work
+   waiting in it. */
+.highlight-stats .stat-tile.is-zero { background: var(--panel); }
+.highlight-stats .stat-tile.is-zero .stat-value { color: var(--text-muted); font-weight: 500; }
 
 /* The CVN is the one artifact this whole app exists to produce - a permanent, irrevocable
    record, not another status to glance past. A plain navy rule (rather than a tinted alert
@@ -270,4 +320,10 @@ tr:hover td { background: var(--blue-light); }
   }
 
   .content { padding: 16px; }
+
+  .topbar h1 { display: block; font-size: 16px; white-space: nowrap; }
+  .topbar .user-chip .user-role { display: none; }
+  .topbar .user-chip strong { white-space: nowrap; }
+
+  .action-bar { gap: 8px 16px; }
 }

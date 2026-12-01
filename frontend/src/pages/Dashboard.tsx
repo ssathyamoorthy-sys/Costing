@@ -72,8 +72,8 @@ export function Dashboard() {
         <h2 style={{ marginTop: 0 }}>Welcome, {user.name}</h2>
         <p className="muted">{blurb.desc}</p>
         <div className="tag-row" style={{ marginTop: 16 }}>
-          {blurb.links.map((l) => (
-            <Link key={l.to} to={l.to} className="btn primary">
+          {blurb.links.map((l, i) => (
+            <Link key={l.to} to={l.to} className={`btn${i === 0 ? ' primary' : ''}`}>
               {l.label}
             </Link>
           ))}
@@ -84,15 +84,15 @@ export function Dashboard() {
         <div className="panel">
           <h3 style={{ marginTop: 0 }}>Needs your attention</h3>
           <div className="highlight-stats">
-            <Link to="/quotes" className="stat-tile" style={{ textDecoration: 'none' }}>
+            <Link to="/quotes" className={`stat-tile${counts.pendingQuotes === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
               <div className="stat-label">Quotes pending approval</div>
               <div className="stat-value">{counts.pendingQuotes}</div>
             </Link>
-            <Link to="/raw-materials" className="stat-tile" style={{ textDecoration: 'none' }}>
+            <Link to="/raw-materials" className={`stat-tile${counts.pendingRates === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
               <div className="stat-label">Raw material rates to approve</div>
               <div className="stat-value">{counts.pendingRates}</div>
             </Link>
-            <Link to="/products" className="stat-tile" style={{ textDecoration: 'none' }}>
+            <Link to="/products" className={`stat-tile${counts.incompleteProducts === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
               <div className="stat-label">Products missing cost inputs</div>
               <div className="stat-value">{counts.incompleteProducts}</div>
             </Link>
