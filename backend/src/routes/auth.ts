@@ -50,13 +50,13 @@ authRouter.get('/me', requireAuth, async (req, res) => {
 });
 
 const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1),
+  currentPassword: z.string().min(1, 'Enter your current password'),
   newPassword: z.string().min(8, 'New password must be at least 8 characters'),
 });
 
 authRouter.post('/change-password', requireAuth, async (req, res) => {
   const parsed = changePasswordSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.errors[0].message });
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
 
   const { currentPassword, newPassword } = parsed.data;
   const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });

@@ -1,10 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-// zodOutputFormat only understands schemas built with zod's "v4" API (internally it calls
-// z.toJSONSchema from zod/v4). The rest of this codebase uses classic zod (import { z } from
-// 'zod'), which is a different object shape and crashes inside the SDK helper - so this file
-// alone imports from the zod/v4 subpath (already bundled in the installed zod@3.25.x, no
-// version bump needed). .safeParse() on a zod/v4 schema works the same as classic zod.
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 
 // Cheap, fast, vision-capable - good fit for a single-shot extraction task. Override via env
