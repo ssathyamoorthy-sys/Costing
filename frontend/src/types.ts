@@ -296,6 +296,7 @@ export interface CostCheckResult {
 export interface CustomerPricingHistoryRow {
   date: string;
   quoteNo: string;
+  articleRef: string | null;
   productCode: string;
   itemType: string;
   size: string;

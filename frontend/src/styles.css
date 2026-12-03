@@ -124,6 +124,13 @@ th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--bor
 thead th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 2px solid var(--navy); padding-bottom: 9px; }
 tr:hover td { background: var(--blue-light); }
 
+/* A short table that scrolls inside its own box (both ways, for narrow screens), header pinned.
+   In a collapsed-border table a sticky header's border-bottom scrolls away with the rows, so the
+   navy rule is drawn as an inset shadow on the header cell instead. */
+.scroll-box { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.scroll-box thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); border-bottom: none; box-shadow: inset 0 -2px 0 var(--navy); }
+.scroll-box tbody tr:last-child td { border-bottom: none; }
+
 .btn {
   display: inline-flex;
   align-items: center;

@@ -362,6 +362,8 @@ quotesRouter.get('/:id/cost-check', async (req, res) => {
 // the same product(s) as this quote, right on the quote page - a quick reference for the
 // approval decision instead of a separate report. Same allow-list as the cost breakup/drift
 // above: any other role gets an empty array, never a leak of another quote's pricing.
+const PRICING_HISTORY_LIMIT = 25;
+
 quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
   if (!COST_CHECK_ALLOWED_ROLES.includes(req.user!.role)) return res.json([]);
 
@@ -375,11 +377,15 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
   const productIds = [...new Set(quote.lines.flatMap((l) => l.segments.map((s) => s.productId)))];
   if (productIds.length === 0) return res.json([]);
 
+  // Every segment yields at least one row (an item), so the 25 newest segments always cover the
+  // 25 newest rows - keeps this query bounded however long the customer's history gets.
   const segments = await prisma.quoteLineSegment.findMany({
     where: {
       productId: { in: productIds },
       quoteLine: { quote: { customerId: quote.customerId, status: { not: 'DRAFT' }, id: { not: quoteId } } },
     },
+    orderBy: [{ quoteLine: { quote: { createdAt: 'desc' } } }, { id: 'desc' }],
+    take: PRICING_HISTORY_LIMIT,
     include: {
       product: { select: { code: true } },
       quoteLine: { include: { quote: { select: { quoteNo: true, currency: true, createdAt: true } } } },
@@ -390,6 +396,7 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
   const rows: {
     date: Date;
     quoteNo: string;
+    articleRef: string | null;
     productCode: string;
     itemType: string;
     size: string;
@@ -405,6 +412,7 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
       rows.push({
         date: q.createdAt,
         quoteNo: q.quoteNo,
+        articleRef: seg.quoteLine.articleRef,
         productCode: seg.product.code,
         itemType: item.itemType.name,
         size: `${item.widthCm}x${item.lengthCm}`,
@@ -415,7 +423,7 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
       });
     }
   }
-  res.json(rows.sort((a, b) => b.date.getTime() - a.date.getTime()));
+  res.json(rows.sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, PRICING_HISTORY_LIMIT));
 });
 
 const applyRevisedCostsSchema = z.object({

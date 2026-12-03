@@ -1852,17 +1852,19 @@ export function QuoteDetailPage() {
       )}
 
       {(isSupervisor || isFinanceManager) && pricingHistory.length > 0 && (
-        <div className="panel" style={{ marginBottom: 14, overflowX: 'auto' }}>
+        <div className="panel" style={{ marginBottom: 14 }}>
           <h4 style={{ margin: '0 0 8px' }}>Customer pricing history</h4>
           <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 8 }}>
-            What {quote.customer.name} was previously quoted for the same product(s), most recent first - for
-            comparison before approving this quote.
+            What {quote.customer.name} was previously quoted for the same product(s) - most recent first, up to the
+            last 25 entries.
           </p>
+          <div className="scroll-box">
           <table>
             <thead>
               <tr>
                 <th>Date</th>
                 <th>Quote No</th>
+                <th>Article</th>
                 <th>Product</th>
                 <th>Item</th>
                 <th>Size (cm)</th>
@@ -1878,6 +1880,7 @@ export function QuoteDetailPage() {
                   <tr key={i}>
                     <td className="muted">{new Date(r.date).toLocaleDateString()}</td>
                     <td className="mono">{r.quoteNo}</td>
+                    <td>{r.articleRef || <span className="muted">-</span>}</td>
                     <td>{r.productCode}</td>
                     <td>{r.itemType}</td>
                     <td>{r.size}</td>
@@ -1889,6 +1892,7 @@ export function QuoteDetailPage() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

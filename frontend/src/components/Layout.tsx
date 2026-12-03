@@ -4,6 +4,10 @@ import { useAuth } from '../AuthContext';
 import { api } from '../api';
 import type { Notification, Role } from '../types';
 
+// Fired on window by anything that changes read state, so the unread badge below refreshes
+// immediately instead of waiting for its next 30s poll.
+export const NOTIFICATIONS_CHANGED = 'notifications-changed';
+
 const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'FINANCE_MANAGER'];
 
 // Grouped by what each page is for, so the ten master-data pages stop burying Quotes and
@@ -71,9 +75,11 @@ export function Layout() {
     }
     poll();
     const id = setInterval(poll, 30000);
+    window.addEventListener(NOTIFICATIONS_CHANGED, poll);
     return () => {
       mounted = false;
       clearInterval(id);
+      window.removeEventListener(NOTIFICATIONS_CHANGED, poll);
     };
   }, []);
 
