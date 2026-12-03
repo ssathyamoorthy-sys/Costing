@@ -4,6 +4,7 @@ import { resolveCurrentRate } from '../lib/rates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { writeItemSheet, sanitizeSheetName, type ItemSheetContext } from './detailedExport';
 import { computeFreightAllocation } from '../costing/freightAllocation';
+import { isBoughtFinished, sourcingOverrides } from '../costing/sourcing';
 
 const lineFull = {
   segments: {
@@ -185,6 +186,13 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
           dbkPct: item.hsnCode?.dbkPct ?? 0,
           rosctlRodepPct: item.hsnCode?.rosctlRodepPct ?? 0,
           containerFreightPerPiece: freight.perPiece(item.pieceWeightGrams),
+          // Last, so they win over the master-derived values above - the same stages the
+          // engine skips for this product's sourcing (see costing/sourcing.ts), keeping the
+          // sheet's live formulas equal to the price actually quoted.
+          ...sourcingOverrides(seg.product.sourcingType),
+          ...(isBoughtFinished(seg.product.sourcingType)
+            ? { accessoryRows: [], yarnRows: yarnRows.map((r) => ({ ...r, dyeingCostPerKg: 0 })) }
+            : {}),
         };
 
         const sheetName = uniqueSheetName(`S${lineIdx + 1}-${item.itemType.name}`);

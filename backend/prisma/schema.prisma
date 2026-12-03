@@ -123,6 +123,13 @@ model Product {
   // rejection" after cutting & stitching. 0 = not used (flat items like towels).
   secondRejectionPct     Float    @default(0)
 
+  // MANUFACTURED (default - spun yarn woven and processed in-house), TRADED_SEMI_FINISHED
+  // (semi-finished material bought per kg, then processed/stitched/packed in-house) or
+  // TRADED_FINISHED (packed goods bought per kg and resold as-is). For both traded types the
+  // purchased material is entered as this product's "yarn recipe" (Raw Material Master, per
+  // kg, same approval workflow). Which cost stages are skipped: see costing/sourcing.ts.
+  sourcingType           String   @default("MANUFACTURED")
+
   // Color method: PIECE_DYED (default - fabric dyed as one piece after weaving, via the
   // Processing Charge master keyed by color) or YARN_DYED (yarn dyed before weaving, cost
   // carried per yarn-recipe slot instead - see dyeingCostPerKg on ProductYarnComponent /

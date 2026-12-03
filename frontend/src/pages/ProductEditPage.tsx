@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import type { AccessoryType, Product, RawMaterial } from '../types';
+import { SOURCING_LABELS, type AccessoryType, type Product, type RawMaterial, type SourcingType } from '../types';
 import { Alert } from '../components/Alert';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useRecentItems } from '../hooks/useRecentItems';
@@ -45,6 +45,7 @@ export function ProductEditPage() {
     washingLossPct: 0,
   });
   const [colorMethod, setColorMethod] = useState<'PIECE_DYED' | 'YARN_DYED'>('PIECE_DYED');
+  const [sourcingType, setSourcingType] = useState<SourcingType>('MANUFACTURED');
   const [yarnRows, setYarnRows] = useState<YarnRow[]>([
     { slot: 'Ground', rawMaterialId: 0, mixingPct: 20, dyeingCostPerKg: 0, dyeVariant: '' },
     { slot: 'Pile', rawMaterialId: 0, mixingPct: 60, dyeingCostPerKg: 0, dyeVariant: '' },
@@ -82,6 +83,7 @@ export function ProductEditPage() {
         washingLossPct: (p.washingLossPct ?? 0) * 100,
       });
       setColorMethod(p.colorMethod ?? 'PIECE_DYED');
+      setSourcingType(p.sourcingType ?? 'MANUFACTURED');
       setYarnRows(
         p.yarnComponents.map((c) => ({
           slot: c.slot,
@@ -97,6 +99,22 @@ export function ProductEditPage() {
   }, [id, isNew]);
 
   const mixingTotal = yarnRows.reduce((s, r) => s + (Number(r.mixingPct) || 0), 0);
+
+  // Which fields apply follows backend/src/costing/sourcing.ts - anything a sourcing type
+  // skips in pricing is hidden here rather than left editable but silently ignored.
+  const isTraded = sourcingType !== 'MANUFACTURED';
+  const isFinished = sourcingType === 'TRADED_FINISHED';
+  // Finished goods are bought already dyed - always priced as piece-dyed, whatever was stored.
+  const shownColorMethod = isFinished ? 'PIECE_DYED' : colorMethod;
+
+  function changeSourcing(next: SourcingType) {
+    setSourcingType(next);
+    // A traded product's "recipe" is just the one purchased material - swap out the four
+    // manufactured slots, but only while none of them has a material picked yet.
+    if (next !== 'MANUFACTURED' && yarnRows.every((r) => !r.rawMaterialId)) {
+      setYarnRows([{ slot: 'Purchased', rawMaterialId: 0, mixingPct: 100, dyeingCostPerKg: 0, dyeVariant: '' }]);
+    }
+  }
 
   // A slot (e.g. "Pile") can be split across several rows with different dye variants/shades -
   // sums each slot's mixing % across all its rows, so the running subtotal can be shown once
@@ -161,7 +179,8 @@ export function ProductEditPage() {
       transportLocalPerKg: fields.transportLocalPerKg,
       rejectionPct: fields.rejectionPct / 100,
       secondRejectionPct: fields.secondRejectionPct / 100,
-      colorMethod,
+      colorMethod: shownColorMethod,
+      sourcingType,
       yarnDyeingProcessLossPct: fields.yarnDyeingProcessLossPct / 100,
       washingCostPerKg: fields.washingCostPerKg,
       washingLossPct: fields.washingLossPct / 100,
@@ -225,24 +244,40 @@ export function ProductEditPage() {
             <label>Name</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Plain Dyed Dobby" />
           </div>
+          <div className="field">
+            <label>Sourcing</label>
+            <select value={sourcingType} onChange={(e) => changeSourcing(e.target.value as SourcingType)}>
+              {(Object.keys(SOURCING_LABELS) as SourcingType[]).map((s) => (
+                <option key={s} value={s}>
+                  {SOURCING_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
-          This quality can be used for any Item Type on a quote line (Bath Towel, Hand Towel, Bath Sheet, etc.) -
-          the merchandiser picks the Item Type when adding it to a quote.
+          {sourcingType === 'MANUFACTURED' &&
+            'Woven and processed in-house from yarn. This quality can be used for any Item Type on a quote line (Bath Towel, Hand Towel, Bath Sheet, etc.).'}
+          {sourcingType === 'TRADED_SEMI_FINISHED' &&
+            'Semi-finished material bought per kg, then processed, stitched and packed in-house. Priced from the purchase rate instead of yarn and weaving.'}
+          {sourcingType === 'TRADED_FINISHED' &&
+            'Packed goods bought per kg and resold as-is. Priced as purchase rate + transport, allowing for rejection, then the usual interest, freight, margin and commission.'}
         </p>
       </div>
 
       <div className="panel">
-        <h3 style={{ marginTop: 0 }}>Process parameters</h3>
+        <h3 style={{ marginTop: 0 }}>{isFinished ? 'Purchase costs' : 'Process parameters'}</h3>
         <div className="form-grid">
-          <div className="field">
-            <label>Color method</label>
-            <select value={colorMethod} onChange={(e) => setColorMethod(e.target.value as 'PIECE_DYED' | 'YARN_DYED')}>
-              <option value="PIECE_DYED">Piece dyed (dyed as fabric after weaving)</option>
-              <option value="YARN_DYED">Yarn dyed (yarn dyed per-slot before weaving)</option>
-            </select>
-          </div>
-          {colorMethod === 'YARN_DYED' && (
+          {!isFinished && (
+            <div className="field">
+              <label>Color method</label>
+              <select value={colorMethod} onChange={(e) => setColorMethod(e.target.value as 'PIECE_DYED' | 'YARN_DYED')}>
+                <option value="PIECE_DYED">Piece dyed (dyed as fabric after weaving)</option>
+                <option value="YARN_DYED">Yarn dyed (yarn dyed per-slot before weaving)</option>
+              </select>
+            </div>
+          )}
+          {shownColorMethod === 'YARN_DYED' && !isTraded && (
             <div className="field">
               <label>Yarn dyeing process loss %</label>
               <input
@@ -253,14 +288,20 @@ export function ProductEditPage() {
               />
             </div>
           )}
-          <div className="field">
-            <label>Weaving wastage %</label>
-            <input type="number" step="0.01" value={fields.weavingWastagePct} onChange={(e) => setFields({ ...fields, weavingWastagePct: Number(e.target.value) })} />
-          </div>
-          <div className="field">
-            <label>Weaving + sizing cost/kg (₹)</label>
-            <input type="number" value={fields.weavingSizingCostPerKg} onChange={(e) => setFields({ ...fields, weavingSizingCostPerKg: Number(e.target.value) })} />
-          </div>
+          {!isTraded && (
+            <>
+              <div className="field">
+                <label>Weaving wastage %</label>
+                <input type="number" step="0.01" value={fields.weavingWastagePct} onChange={(e) => setFields({ ...fields, weavingWastagePct: Number(e.target.value) })} />
+              </div>
+              <div className="field">
+                <label>Weaving + sizing cost/kg (₹)</label>
+                <input type="number" value={fields.weavingSizingCostPerKg} onChange={(e) => setFields({ ...fields, weavingSizingCostPerKg: Number(e.target.value) })} />
+              </div>
+            </>
+          )}
+          {!isFinished && (
+            <>
           <div className="field">
             <label>First velour charges (₹/kg)</label>
             <input type="number" value={fields.firstVelourCharges} onChange={(e) => setFields({ ...fields, firstVelourCharges: Number(e.target.value) })} />
@@ -269,7 +310,7 @@ export function ProductEditPage() {
             <label>First velour loss %</label>
             <input type="number" step="0.01" value={fields.firstVelourLossPct} onChange={(e) => setFields({ ...fields, firstVelourLossPct: Number(e.target.value) })} />
           </div>
-          {colorMethod === 'YARN_DYED' ? (
+          {shownColorMethod === 'YARN_DYED' ? (
             <>
               <div className="field">
                 <label>Washing cost/kg (₹)</label>
@@ -294,20 +335,24 @@ export function ProductEditPage() {
             <label>Second velour loss %</label>
             <input type="number" step="0.01" value={fields.secondVelourLossPct} onChange={(e) => setFields({ ...fields, secondVelourLossPct: Number(e.target.value) })} />
           </div>
+            </>
+          )}
           <div className="field">
-            <label>Local transport (₹/kg)</label>
+            <label>{isFinished ? 'Transport (₹/kg)' : 'Local transport (₹/kg)'}</label>
             <input type="number" value={fields.transportLocalPerKg} onChange={(e) => setFields({ ...fields, transportLocalPerKg: Number(e.target.value) })} />
           </div>
           <div className="field">
             <label>Rejection %</label>
             <input type="number" step="0.01" value={fields.rejectionPct} onChange={(e) => setFields({ ...fields, rejectionPct: Number(e.target.value) })} />
           </div>
-          <div className="field">
-            <label>Second rejection % (garment items only)</label>
-            <input type="number" step="0.01" value={fields.secondRejectionPct} onChange={(e) => setFields({ ...fields, secondRejectionPct: Number(e.target.value) })} />
-          </div>
+          {!isFinished && (
+            <div className="field">
+              <label>Second rejection % (garment items only)</label>
+              <input type="number" step="0.01" value={fields.secondRejectionPct} onChange={(e) => setFields({ ...fields, secondRejectionPct: Number(e.target.value) })} />
+            </div>
+          )}
         </div>
-        {colorMethod === 'YARN_DYED' && (
+        {shownColorMethod === 'YARN_DYED' && (
           <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
             Yarn-dyed products skip the flat Processing Charge (by color) entirely - each yarn slot below carries
             its own dyeing cost/kg instead, and washing (above) replaces the piece-dyed processing stage after weaving.
@@ -318,7 +363,7 @@ export function ProductEditPage() {
       <div className="panel">
         <div className="toolbar">
           <h3 style={{ margin: 0 }}>
-            Yarn recipe{' '}
+            {isTraded ? 'Purchased material' : 'Yarn recipe'}{' '}
             <span className={Math.abs(mixingTotal - 100) > 0.5 ? 'badge rejected' : 'badge approved'} style={{ marginLeft: 8 }}>
               total {mixingTotal.toFixed(1)}%
             </span>
@@ -327,13 +372,19 @@ export function ProductEditPage() {
             + Add slot
           </button>
         </div>
+        {isTraded && (
+          <p className="muted" style={{ marginTop: 0 }}>
+            Add the bought item to Raw Material Master first (its rate per kg, approved like any yarn rate), then pick it
+            here at 100%. Rate changes then show up on open quotes the same way yarn rate changes do.
+          </p>
+        )}
         <table>
           <thead>
             <tr>
               <th>Slot</th>
-              <th>Raw material</th>
-              <th className="right">Mixing %</th>
-              {colorMethod === 'YARN_DYED' && (
+              <th>{isTraded ? 'Purchased item' : 'Raw material'}</th>
+              <th className="right">{isTraded ? 'Share %' : 'Mixing %'}</th>
+              {shownColorMethod === 'YARN_DYED' && (
                 <>
                   <th className="right">Dyeing cost/kg (₹)</th>
                   <th>Dye variant / shade</th>
@@ -367,7 +418,7 @@ export function ProductEditPage() {
                       </div>
                     )}
                   </td>
-                  {colorMethod === 'YARN_DYED' && (
+                  {shownColorMethod === 'YARN_DYED' && (
                     <>
                       <td className="right">
                         <input
@@ -390,7 +441,7 @@ export function ProductEditPage() {
                   )}
                   <td>
                     <div className="tag-row">
-                      {colorMethod === 'YARN_DYED' && (
+                      {shownColorMethod === 'YARN_DYED' && (
                         <button className="btn small" title="Split this slot into another dye variant" onClick={() => addYarnVariant(i)}>
                           + Variant
                         </button>
@@ -407,6 +458,7 @@ export function ProductEditPage() {
         </table>
       </div>
 
+      {!isFinished && (
       <div className="panel">
         <div className="toolbar">
           <h3 style={{ margin: 0 }}>Default accessories (₹/piece)</h3>
@@ -445,6 +497,7 @@ export function ProductEditPage() {
           </tbody>
         </table>
       </div>
+      )}
 
       <div className="tag-row">
         <button className="btn" onClick={() => navigate('/products')}>

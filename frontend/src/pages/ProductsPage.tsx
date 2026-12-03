@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import type { Product } from '../types';
+import { SOURCING_LABELS, type Product } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { ImportExportBar } from '../components/ImportExportBar';
@@ -28,6 +28,7 @@ export function ProductsPage() {
   const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(filtered, {
     code: (p) => p.code,
     name: (p) => p.name ?? '',
+    sourcingType: (p) => p.sourcingType,
     colorMethod: (p) => p.colorMethod,
     weavingWastagePct: (p) => p.weavingWastagePct,
     rejectionPct: (p) => p.rejectionPct,
@@ -60,8 +61,9 @@ export function ProductsPage() {
             <tr>
               <SortableTh label="Code" sortKey="code" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Sourcing" sortKey="sourcingType" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Color method" sortKey="colorMethod" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <th>Yarn Recipe</th>
+              <th>Recipe</th>
               <SortableTh label="Weaving Wastage %" sortKey="weavingWastagePct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               <SortableTh label="Rejection %" sortKey="rejectionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               {canEdit && <th />}
@@ -74,15 +76,21 @@ export function ProductsPage() {
                   <strong>{p.code}</strong>
                 </td>
                 <td className="muted">{p.name}</td>
+                <td>{SOURCING_LABELS[p.sourcingType] ?? p.sourcingType}</td>
                 <td>
-                  <span className={p.colorMethod === 'YARN_DYED' ? 'badge approved' : 'badge'}>
-                    {p.colorMethod === 'YARN_DYED' ? 'Yarn dyed' : 'Piece dyed'}
-                  </span>
+                  {p.sourcingType === 'TRADED_FINISHED' ? (
+                    <span className="muted">-</span>
+                  ) : (
+                    <span className={p.colorMethod === 'YARN_DYED' ? 'badge approved' : 'badge'}>
+                      {p.colorMethod === 'YARN_DYED' ? 'Yarn dyed' : 'Piece dyed'}
+                    </span>
+                  )}
                 </td>
                 <td className="muted">
                   {p.yarnComponents.map((c) => `${c.slot} ${c.mixingPct}%`).join(', ')}
                 </td>
-                <td className="right mono">{(p.weavingWastagePct * 100).toFixed(2)}</td>
+                {/* Weaving doesn't happen for either traded type - the stored value is unused. */}
+                <td className="right mono">{p.sourcingType === 'MANUFACTURED' ? (p.weavingWastagePct * 100).toFixed(2) : '-'}</td>
                 <td className="right mono">{(p.rejectionPct * 100).toFixed(2)}</td>
                 {canEdit && (
                   <td className="right">

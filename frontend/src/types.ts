@@ -105,6 +105,14 @@ export interface ProductAccessory {
 
 export type ColorMethod = 'PIECE_DYED' | 'YARN_DYED';
 
+// See backend/src/costing/sourcing.ts for which cost stages each one skips.
+export type SourcingType = 'MANUFACTURED' | 'TRADED_SEMI_FINISHED' | 'TRADED_FINISHED';
+export const SOURCING_LABELS: Record<SourcingType, string> = {
+  MANUFACTURED: 'Manufactured',
+  TRADED_SEMI_FINISHED: 'Traded - semi-finished',
+  TRADED_FINISHED: 'Traded - finished',
+};
+
 export interface Product {
   id: number;
   code: string;
@@ -123,6 +131,7 @@ export interface Product {
   // Color method: PIECE_DYED (default, flat Processing Charge after weaving) or
   // YARN_DYED (yarn dyed per-slot before weaving, washed after weaving instead).
   colorMethod: ColorMethod;
+  sourcingType: SourcingType;
   // YARN_DYED only: per-product override of the general "yarn-dyed MOQ (Kg)" setting.
   yarnDyedMoqKgOverride?: number | null;
   yarnDyeingProcessLossPct: number;

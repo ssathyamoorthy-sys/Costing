@@ -333,16 +333,18 @@ quotesRouter.get('/:id/cost-check', async (req, res) => {
       const oldRi: ResolvedCostInputs = JSON.parse(dbSegment.items[representativeIdx].costInputsJson!);
       const newRi = freshItems[representativeIdx].resolvedInputs;
 
+      const product = productById.get(dbSegment.productId);
+      const isTraded = product != null && product.sourcingType !== 'MANUFACTURED';
       const components = COST_COMPONENT_KEYS.filter((k) => componentChanged(k, oldRi, newRi)).map((k) => ({
         key: k,
-        label: COMPONENT_LABELS[k],
+        // A traded product's "yarn" is the bought material - its rate is the purchase price.
+        label: k === 'yarn' && isTraded ? 'Purchased material cost' : COMPONENT_LABELS[k],
         unit: COMPONENT_UNITS[k],
         oldValue: componentValue(k, oldRi, currency),
         newValue: componentValue(k, newRi, currency),
       }));
       if (components.length === 0) continue;
 
-      const product = productById.get(dbSegment.productId);
       segmentResults.push({ segmentId: dbSegment.id, productCode: product?.code ?? `#${dbSegment.productId}`, components });
     }
 
@@ -474,9 +476,11 @@ quotesRouter.post('/:id/apply-revised-costs', requireRole('MERCHANDISER', 'SUPER
       const segmentBreakups: CostingBreakup[] = [];
 
       let isYarnDyed = false;
+      let sourcingType = 'MANUFACTURED';
       if (acceptedKeys && acceptedKeys.size > 0) {
         const product = await prisma.product.findUnique({ where: { id: dbSegment.productId } });
         isYarnDyed = product?.colorMethod === 'YARN_DYED';
+        sourcingType = product?.sourcingType ?? 'MANUFACTURED';
       }
 
       for (let ii = 0; ii < dbSegment.items.length; ii++) {
@@ -509,6 +513,7 @@ quotesRouter.post('/:id/apply-revised-costs', requireRole('MERCHANDISER', 'SUPER
         const computedItem = await buildComputedItemFromResolvedInputs({
           itemInput,
           isYarnDyed,
+          sourcingType,
           resolvedInputs: mergedRi,
           marginPct,
           commissionPct,

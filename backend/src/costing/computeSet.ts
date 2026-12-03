@@ -2,6 +2,7 @@ import { prisma } from '../lib/prisma';
 import { resolveCurrentRate } from '../lib/rates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { computeCosting, type CostingBreakup, type AccessoryInput } from './engine';
+import { applySourcing } from './sourcing';
 
 export interface ItemAccessoryOverrideInput {
   accessoryTypeId: number;
@@ -304,8 +305,10 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
     // dye the yarn itself instead (dyeingCostPerKg per slot, resolved by the caller into
     // segInput.yarnComponents), so this lookup - and its "configure it first" requirement -
     // simply doesn't apply to them.
+    // Traded-finished goods are bought already processed, so the color's charge never
+    // applies to them (applySourcing below zeroes it) - don't make it a prerequisite either.
     let processingChargeRatePerKg = 0;
-    if (!isYarnDyed) {
+    if (!isYarnDyed && product.sourcingType !== 'TRADED_FINISHED') {
       const processingCharge = await prisma.processingCharge.findFirst({ where: { color: { equals: input.color } } });
       if (!processingCharge) {
         throw new Error(`No processing charge configured for color "${input.color}". Add it in General Mapping first.`);
@@ -387,7 +390,7 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
       const effectiveWeavingSizingCostPerKg = overrides.weavingSizingCostPerKg ?? weavingSizingCostPerKg;
       const effectiveRejectionPct = overrides.rejectionPct ?? product.rejectionPct;
 
-      const breakup = computeCosting({
+      const costingInput = applySourcing(product.sourcingType, {
         colorMethod: isYarnDyed ? 'YARN_DYED' : 'PIECE_DYED',
         itemClass: isGarment ? 'GARMENT' : 'FLAT',
         weavingWastagePct: product.weavingWastagePct,
@@ -421,25 +424,31 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
         qtyPcs: itemInput.qtyPerSet,
         exchangeRates,
       });
+      const breakup = computeCosting(costingInput);
 
+      // Snapshot what was actually priced - i.e. after applySourcing, so a stage this
+      // product's sourcing skips (e.g. processing on traded-finished goods) records 0 and a
+      // later change to its master rate can't surface as a phantom cost-drift prompt. Yarn
+      // components stay as resolved (they carry rawMaterialId, and the purchase price is the
+      // one input that genuinely drifts for traded goods).
       const resolvedInputs: ResolvedCostInputs = {
         yarnComponents: resolvedYarn,
-        weavingSizingCostPerKg: effectiveWeavingSizingCostPerKg,
-        firstVelourCharges,
-        firstVelourLossPct: product.firstVelourLossPct,
-        secondVelourCharges,
-        secondVelourLossPct: product.secondVelourLossPct,
-        transportLocalPerKg,
-        processingChargeRatePerKg,
-        washingCostPerKg,
-        weavingWastagePct: product.weavingWastagePct,
-        weightLossPct: product.weightLossPct,
-        washingLossPct: product.washingLossPct,
-        yarnDyeingProcessLossPct: product.yarnDyeingProcessLossPct,
-        rejectionPct: effectiveRejectionPct,
-        secondRejectionPct: product.secondRejectionPct,
+        weavingSizingCostPerKg: costingInput.weavingSizingCostPerKg,
+        firstVelourCharges: costingInput.firstVelourCharges,
+        firstVelourLossPct: costingInput.firstVelourLossPct,
+        secondVelourCharges: costingInput.secondVelourCharges,
+        secondVelourLossPct: costingInput.secondVelourLossPct,
+        transportLocalPerKg: costingInput.transportLocalPerKg,
+        processingChargeRatePerKg: costingInput.processingChargeRatePerKg ?? 0,
+        washingCostPerKg: costingInput.washingCostPerKg ?? 0,
+        weavingWastagePct: costingInput.weavingWastagePct,
+        weightLossPct: costingInput.weightLossPct ?? 0,
+        washingLossPct: costingInput.washingLossPct ?? 0,
+        yarnDyeingProcessLossPct: costingInput.yarnDyeingProcessLossPct ?? 0,
+        rejectionPct: costingInput.rejectionPct,
+        secondRejectionPct: costingInput.secondRejectionPct ?? 0,
         freightExportPerKg,
-        accessories: finalAccessories,
+        accessories: costingInput.accessories,
         exchangeRates,
       };
 
@@ -542,13 +551,16 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
 export async function buildComputedItemFromResolvedInputs(params: {
   itemInput: ItemInput;
   isYarnDyed: boolean;
+  // Required, not defaulted: stitching/packing below come fresh from the Item Type master,
+  // so a caller that forgot this would silently re-add them to a traded-finished item.
+  sourcingType: string;
   resolvedInputs: ResolvedCostInputs;
   marginPct: number;
   commissionPct: number;
   wcInterestPct: number;
   lcInterestPct: number;
 }): Promise<ComputedItem> {
-  const { itemInput, isYarnDyed, resolvedInputs, marginPct, commissionPct, wcInterestPct, lcInterestPct } = params;
+  const { itemInput, isYarnDyed, sourcingType, resolvedInputs, marginPct, commissionPct, wcInterestPct, lcInterestPct } = params;
 
   const itemType = await prisma.itemType.findUnique({ where: { id: itemInput.itemTypeId } });
   if (!itemType) throw new Error(`Item type ${itemInput.itemTypeId} not found`);
@@ -565,7 +577,7 @@ export async function buildComputedItemFromResolvedInputs(params: {
 
   const isGarment = itemType.sizingMethod === 'FABRIC_CONSUMPTION';
 
-  const breakup = computeCosting({
+  const breakup = computeCosting(applySourcing(sourcingType, {
     colorMethod: isYarnDyed ? 'YARN_DYED' : 'PIECE_DYED',
     itemClass: isGarment ? 'GARMENT' : 'FLAT',
     weavingWastagePct: resolvedInputs.weavingWastagePct,
@@ -598,7 +610,7 @@ export async function buildComputedItemFromResolvedInputs(params: {
     gsm: itemInput.gsm,
     qtyPcs: itemInput.qtyPerSet,
     exchangeRates: resolvedInputs.exchangeRates,
-  });
+  }));
 
   const profitPerKgInr = breakup.finalPricePerKgInr - breakup.subtotalBeforeMargin;
   const dbkProfitPerKgInr = totalIncentivePct * breakup.finalPricePerKgInr;

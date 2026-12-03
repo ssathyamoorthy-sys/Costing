@@ -20,6 +20,7 @@ import type {
   QuoteTemplateGroupSummary,
   QuoteTemplateSummary,
   RawMaterial,
+  SourcingType,
 } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -103,6 +104,21 @@ const breakupRows: { key: keyof CostingBreakup; label: string }[] = [
   { key: 'commissionPerKg', label: 'Commission (grossed up)' },
   { key: 'finalPricePerKgInr', label: 'Final price / kg (INR)' },
 ];
+
+// Stages a traded product skips (backend/src/costing/sourcing.ts) are always 0 for it - left
+// out of its cost stack rather than shown as a column of zeros, and the yarn line is really
+// the purchase price.
+const SKIPPED_BREAKUP_ROWS: Partial<Record<SourcingType, (keyof CostingBreakup)[]>> = {
+  TRADED_SEMI_FINISHED: ['weavingSizingCostPerKg'],
+  TRADED_FINISHED: ['weavingSizingCostPerKg', 'firstVelourChargesPerKg', 'processingChargesPerKg', 'secondVelourChargesPerKg', 'stitchingPackingPerKg'],
+};
+function breakupRowsFor(sourcingType: SourcingType | undefined) {
+  if (!sourcingType || sourcingType === 'MANUFACTURED') return breakupRows;
+  const skipped = SKIPPED_BREAKUP_ROWS[sourcingType] ?? [];
+  return breakupRows
+    .filter((r) => !skipped.includes(r.key))
+    .map((r) => (r.key === 'yarnCostPerKg' ? { ...r, label: 'Purchased material (loss-adjusted)' } : r));
+}
 
 interface FormYarnRow {
   slot: string;
@@ -527,6 +543,7 @@ export function QuoteDetailPage() {
   const canSaveAsTemplate = canEditLines && quote.lines.length > 0;
   const currency = quote.currency;
   const symbol = CURRENCY_SYMBOL[currency] || '';
+  const productSourcing = (productId: number | ''): SourcingType => products.find((p) => p.id === productId)?.sourcingType ?? 'MANUFACTURED';
 
   // --- Set builder form helpers ---
 
@@ -2101,7 +2118,9 @@ export function QuoteDetailPage() {
                             <div className="stat-value">{((b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0) * 100).toFixed(2)}%</div>
                           </div>
                           <div className="stat-tile">
-                            <div className="stat-label">Total BOM (yarn cost/kg)</div>
+                            <div className="stat-label">
+                              {seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Purchased material / kg' : 'Total BOM (yarn cost/kg)'}
+                            </div>
                             <div className="stat-value">₹{b.yarnCostPerKg.toFixed(2)}</div>
                           </div>
                           <div className="stat-tile">
@@ -2124,7 +2143,7 @@ export function QuoteDetailPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {breakupRows.map((r) => (
+                          {breakupRowsFor(seg.product?.sourcingType).map((r) => (
                             <tr key={r.key}>
                               <td>{r.label}</td>
                               <td className="mono">₹{Number(b[r.key]).toFixed(4)}</td>
@@ -2145,13 +2164,15 @@ export function QuoteDetailPage() {
                   })}
 
                   <div style={{ marginTop: 10 }}>
-                    <h4 style={{ margin: '0 0 8px' }}>Yarn recipe (raw material price used)</h4>
+                    <h4 style={{ margin: '0 0 8px' }}>
+                      {seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Purchased material (price used)' : 'Yarn recipe (raw material price used)'}
+                    </h4>
                     <table>
                       <thead>
                         <tr>
                           <th>Slot</th>
                           <th>Material</th>
-                          <th className="right">Mixing %</th>
+                          <th className="right">{seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Share %' : 'Mixing %'}</th>
                           <th className="right">Current Price (₹/kg)</th>
                           <th className="right">Override</th>
                           <th></th>
@@ -2535,7 +2556,7 @@ export function QuoteDetailPage() {
               {mode === 'bundle' || showYarnEditorSingle ? (
                 <div style={{ marginTop: 10 }}>
                   <div className="toolbar">
-                    <strong style={{ fontSize: 13 }}>Yarn recipe</strong>
+                    <strong style={{ fontSize: 13 }}>{productSourcing(seg.productId) === 'MANUFACTURED' ? 'Yarn recipe' : 'Purchased material'}</strong>
                     <div className="tag-row">
                       <button className="btn small" onClick={() => addYarnRow(segIdx)}>
                         + Add slot
@@ -2642,7 +2663,7 @@ export function QuoteDetailPage() {
               ) : (
                 <div style={{ marginTop: 10 }}>
                   <button className="btn small" onClick={() => setShowYarnEditorSingle(true)}>
-                    Edit yarn recipe (advanced)
+                    {productSourcing(seg.productId) === 'MANUFACTURED' ? 'Edit yarn recipe (advanced)' : 'Edit purchased material (advanced)'}
                   </button>
                 </div>
               )}
@@ -2650,7 +2671,9 @@ export function QuoteDetailPage() {
               {mode === 'bundle' && (
                 <div style={{ marginTop: 14 }}>
                   <div className="toolbar">
-                    <strong style={{ fontSize: 13 }}>Items (from this segment's yarn)</strong>
+                    <strong style={{ fontSize: 13 }}>
+                      {productSourcing(seg.productId) === 'MANUFACTURED' ? "Items (from this segment's yarn)" : 'Items (from this purchased material)'}
+                    </strong>
                     <button className="btn small" onClick={() => addItem(segIdx)}>
                       + Add item
                     </button>
@@ -2743,6 +2766,9 @@ export function QuoteDetailPage() {
                       )}
                     </div>
 
+                    {/* Bought packed and resold as-is: pricing drops any packaging charge for these
+                        (sourcing.ts), so don't offer a field that would silently not count. */}
+                    {productSourcing(seg.productId) !== 'TRADED_FINISHED' && (
                     <div style={{ marginTop: 8 }}>
                       <div className="toolbar">
                         <span className="muted" style={{ fontSize: 12 }}>
@@ -2773,6 +2799,7 @@ export function QuoteDetailPage() {
                         </div>
                       ))}
                     </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2783,7 +2810,9 @@ export function QuoteDetailPage() {
                     title="Adds another item row with this same product/yarn recipe, for a second size sold alongside this one"
                     onClick={() => addSizeFromSingle(segIdx)}
                   >
-                    + Add another size (same product &amp; yarn mix)
+                    {productSourcing(seg.productId) === 'MANUFACTURED'
+                      ? '+ Add another size (same product & yarn mix)'
+                      : '+ Add another size (same product)'}
                   </button>
                 </div>
               )}

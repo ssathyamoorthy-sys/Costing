@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { validateMixing } from '../costing/engine';
+import { SOURCING_TYPES, type SourcingType } from '../costing/sourcing';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { recordAuditLog } from '../lib/auditLog';
 
@@ -46,6 +47,7 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
   const productRows = products.map((p) => ({
     code: p.code,
     name: p.name ?? '',
+    sourcingType: p.sourcingType,
     weavingWastagePct: p.weavingWastagePct * 100,
     weavingSizingCostPerKg: p.weavingSizingCostPerKg,
     firstVelourCharges: p.firstVelourCharges,
@@ -72,6 +74,7 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
       columns: [
         { header: 'code', key: 'code' },
         { header: 'name', key: 'name', width: 26 },
+        { header: 'sourcingType', key: 'sourcingType', width: 22 },
         { header: 'weavingWastagePct', key: 'weavingWastagePct', width: 16 },
         { header: 'weavingSizingCostPerKg', key: 'weavingSizingCostPerKg', width: 20 },
         { header: 'firstVelourCharges', key: 'firstVelourCharges', width: 16 },
@@ -136,8 +139,18 @@ productsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single
         if (!mixing.ok) warnings.push(`Product "${code}": yarn mixing % totals ${mixing.total}, expected 100.`);
       }
 
+      // Blank/missing column (e.g. a workbook exported before sourcing existed) leaves an
+      // existing product's sourcing untouched rather than resetting it to MANUFACTURED.
+      const rawSourcing = String(row.sourcingType ?? '').trim().toUpperCase();
+      let sourcingType: SourcingType | undefined;
+      if (rawSourcing) {
+        if ((SOURCING_TYPES as readonly string[]).includes(rawSourcing)) sourcingType = rawSourcing as SourcingType;
+        else warnings.push(`Product "${code}": unknown sourcingType "${row.sourcingType}" - left unchanged.`);
+      }
+
       const data = {
         name: row.name || undefined,
+        ...(sourcingType ? { sourcingType } : {}),
         weavingWastagePct: Number(row.weavingWastagePct || 0) / 100,
         weavingSizingCostPerKg: Number(row.weavingSizingCostPerKg || 0),
         firstVelourCharges: Number(row.firstVelourCharges || 0),
@@ -211,6 +224,7 @@ const productSchema = z.object({
   secondRejectionPct: z.number().min(0).max(1).optional(),
   // Color method: PIECE_DYED (default) or YARN_DYED - see schema.prisma.
   colorMethod: z.enum(['PIECE_DYED', 'YARN_DYED']).optional(),
+  sourcingType: z.enum(SOURCING_TYPES).optional(),
   // Superseded by ScenarioRule (a PRODUCT-scoped rule does this job now) - see
   // schema.prisma's comment on this field. Kept accepted here only so old payloads don't
   // 400; no UI writes it anymore.

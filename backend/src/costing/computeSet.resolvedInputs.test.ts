@@ -64,10 +64,11 @@ const newRi = baseResolvedInputs({
   processingChargeRatePerKg: 18,
 });
 
-async function build(ri: ResolvedCostInputs) {
+async function build(ri: ResolvedCostInputs, sourcingType = 'MANUFACTURED') {
   return buildComputedItemFromResolvedInputs({
     itemInput: item,
     isYarnDyed: false,
+    sourcingType,
     resolvedInputs: ri,
     marginPct: 0.15,
     commissionPct: 0.02,
@@ -145,5 +146,15 @@ describe('buildComputedItemFromResolvedInputs', () => {
     });
     const [fromMixed, fromHandComputed] = await Promise.all([build(merged), build(handComputedRi)]);
     expect(fromMixed.breakup.ratePerKg.INR).toBeCloseTo(fromHandComputed.breakup.ratePerKg.INR, 10);
+  });
+
+  it('re-pricing a traded-finished item never re-adds the Item Type master stitching/packing', async () => {
+    // The mocked Item Type carries stitching 5/kg + packing 2/kg - fresh from the master, not
+    // part of ResolvedCostInputs - so this path has to apply the sourcing switch itself.
+    const [manufactured, traded] = await Promise.all([build(newRi), build(newRi, 'TRADED_FINISHED')]);
+    expect(manufactured.breakup.stitchingPackingPerKg).toBeGreaterThan(0);
+    expect(traded.breakup.stitchingPackingPerKg).toBe(0);
+    expect(traded.breakup.processingChargesPerKg).toBe(0);
+    expect(traded.breakup.ratePerKg.INR).toBeLessThan(manufactured.breakup.ratePerKg.INR);
   });
 });
