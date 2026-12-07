@@ -21,6 +21,11 @@ import { QuoteDetailPage } from './pages/QuoteDetailPage';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
+import { LibraryPage } from './pages/LibraryPage';
+import { DesignEditPage } from './pages/DesignEditPage';
+import { DesignImportPage } from './pages/DesignImportPage';
+import { CataloguesPage } from './pages/CataloguesPage';
+import { CatalogueEditPage } from './pages/CatalogueEditPage';
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const { user, loading } = useAuth();
@@ -44,6 +49,13 @@ export default function App() {
         <Route path="/quotes" element={<QuotesListPage />} />
         <Route path="/quotes/:id" element={<QuoteDetailPage />} />
         <Route path="/templates" element={<TemplatesPage />} />
+        <Route path="/library" element={<LibraryPage />} />
+        <Route path="/library/new" element={<DesignEditPage />} />
+        <Route path="/library/import" element={<DesignImportPage />} />
+        <Route path="/library/:id" element={<DesignEditPage />} />
+        <Route path="/catalogues" element={<CataloguesPage />} />
+        <Route path="/catalogues/new" element={<CatalogueEditPage />} />
+        <Route path="/catalogues/:id" element={<CatalogueEditPage />} />
         <Route path="/raw-materials" element={<RawMaterialsPage />} />
         <Route path="/products" element={<ProductsPage />} />
         <Route path="/products/new" element={<ProductEditPage />} />

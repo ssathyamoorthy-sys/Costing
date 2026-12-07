@@ -26,12 +26,18 @@ import { notificationsRouter } from './routes/notifications';
 import { generalSettingsRouter } from './routes/generalSettings';
 import { scenarioRulesRouter } from './routes/scenarioRules';
 import { usersRouter } from './routes/users';
+import { designsRouter } from './routes/designs';
+import { cataloguesRouter } from './routes/catalogues';
+import { designerLockout } from './middleware/auth';
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+// Before every router: a Designer is confined to the product library (see middleware/auth.ts).
+app.use('/api', designerLockout);
 
 app.use('/api/auth', authRouter);
 app.use('/api/raw-materials', rawMaterialsRouter);
@@ -50,6 +56,8 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/general-settings', generalSettingsRouter);
 app.use('/api/scenario-rules', scenarioRulesRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/designs', designsRouter);
+app.use('/api/catalogues', cataloguesRouter);
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

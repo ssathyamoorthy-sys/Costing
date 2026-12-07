@@ -32,6 +32,15 @@ const BLURBS: Record<string, { title: string; desc: string; links: { to: string;
     desc: 'Build customer quotes: pick a product and customer, enter size/GSM/qty, and get a live costed price in the customer’s own currency.',
     links: [{ to: '/quotes', label: 'Create a new quote' }],
   },
+  DESIGNER: {
+    title: 'Designer',
+    desc: 'Maintain the Product Library: add designs with their photos and specification, import or export the list in Excel, and publish designs so merchandisers can use them in catalogues and quotes.',
+    links: [
+      { to: '/library', label: 'Open the Product Library' },
+      { to: '/library/new', label: 'Add a design' },
+      { to: '/library/import', label: 'Import / export Excel' },
+    ],
+  },
   SENIOR_MERCHANDISER: {
     title: 'Senior Merchandiser',
     desc: 'Build your own customer quotes, and follow the quotes your team of merchandisers creates (view only). You can send a team member’s pending quote back for correction with remarks.',

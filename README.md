@@ -86,6 +86,23 @@ you're done. No separate frontend server needed.
   PDF and Excel export with the company letterhead.
 - **xlsx import/export** for Raw Materials, Products, and Customers, for
   bulk onboarding of existing spreadsheet data and for backups.
+- **Product Library & Catalogues**: a visual library of designs (photos,
+  sizes/GSM, composition, colourways, packing, MOQ, lead time) kept by a
+  **Designer** - who is locked out of everything else, costs included - one at
+  a time or in bulk through Excel (export, edit, preview, import; photos are
+  matched to designs by file name, e.g. `ALI-BT-0412-2.jpg`). Designs start as
+  Drafts and only **Published** ones are visible to merchandisers, who tick
+  designs into a **catalogue** (2/4/6 per A4 page, choice of details, no
+  prices) exported as a branded PDF, or start a quote from a design
+  ("Quote this design" / "Pick from library" fills product, item type, size and
+  GSM). Photos are shrunk in the browser and stored **inside the database**, so
+  the DB file (and each nightly backup of it) grows with the library - see
+  `backend/scripts/backup-db.js` to adjust how many backups are kept. The
+  Designer account is not seeded: create it under User Rights.
+- **Teams and send-back**: a Senior Merchandiser manages up to 3
+  merchandisers and sees their quotes (read-only); a Supervisor - or the
+  owner's manager - can send a pending quote back for correction with remarks
+  instead of rejecting it, and the merchandiser edits and resubmits.
 
 ## Known gaps / next steps
 

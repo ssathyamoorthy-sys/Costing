@@ -1,4 +1,4 @@
-export type Role = 'PURCHASE' | 'SUPERVISOR' | 'MERCHANDISER' | 'SENIOR_MERCHANDISER' | 'ADMIN' | 'FINANCE_MANAGER';
+export type Role = 'PURCHASE' | 'SUPERVISOR' | 'MERCHANDISER' | 'SENIOR_MERCHANDISER' | 'DESIGNER' | 'ADMIN' | 'FINANCE_MANAGER';
 
 // One line for every place a role is shown to a person (the raw value is for code, not people).
 export const ROLE_LABELS: Record<Role, string> = {
@@ -7,6 +7,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   PURCHASE: 'Purchase',
   MERCHANDISER: 'Merchandiser',
   SENIOR_MERCHANDISER: 'Senior Merchandiser',
+  DESIGNER: 'Designer',
   FINANCE_MANAGER: 'Finance Manager',
 };
 
@@ -482,3 +483,92 @@ export interface ExtractionResult {
   }[];
   warnings: string[];
 }
+
+// --- Product library & catalogues (mirrors backend/src/lib/designSpec.ts) ---------------------
+export type DesignStatus = 'DRAFT' | 'PUBLISHED';
+export interface Colorway {
+  name: string;
+  hex?: string;
+}
+export interface DesignSize {
+  widthCm: number;
+  lengthCm: number;
+  gsm: number | null;
+}
+export interface Design {
+  id: number;
+  code: string;
+  name: string;
+  category: string | null;
+  collection: string | null;
+  construction: string | null;
+  composition: string | null;
+  finish: string | null;
+  packing: string | null;
+  care: string | null;
+  certifications: string | null;
+  tags: string | null;
+  moqPcs: number | null;
+  leadTimeDays: number | null;
+  colorways: Colorway[];
+  status: DesignStatus;
+  productId: number | null;
+  itemTypeId: number | null;
+  sizes: DesignSize[];
+  // Cover first. Fetch a picture with <DesignImage designId photoId size>.
+  photoIds: number[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface DesignLookups {
+  products: { id: number; code: string; name: string | null }[];
+  itemTypes: { id: number; name: string }[];
+  categories: string[];
+  collections: string[];
+}
+
+// Who maintains the library (add/edit/photos/import) - everyone else reads published designs.
+export const canEditLibrary = (role?: Role) => role === 'DESIGNER' || role === 'SUPERVISOR' || role === 'ADMIN';
+// Who builds catalogues and quotes from it.
+export const canUseCatalogues = (role?: Role) => role === 'MERCHANDISER' || role === 'SENIOR_MERCHANDISER' || role === 'SUPERVISOR' || role === 'ADMIN';
+
+export type CatalogueLayout = 'TWO_UP' | 'FOUR_UP' | 'SIX_UP';
+export const CATALOGUE_LAYOUT_LABELS: Record<CatalogueLayout, string> = {
+  TWO_UP: '2 per page - large photos',
+  FOUR_UP: '4 per page',
+  SIX_UP: '6 per page - compact',
+};
+export const CATALOGUE_FIELD_OPTIONS: { key: string; label: string }[] = [
+  { key: 'photo', label: 'Photo' },
+  { key: 'category', label: 'Category' },
+  { key: 'sizes', label: 'Sizes' },
+  { key: 'gsm', label: 'GSM' },
+  { key: 'composition', label: 'Composition' },
+  { key: 'construction', label: 'Construction' },
+  { key: 'finish', label: 'Finish' },
+  { key: 'colorways', label: 'Colourways' },
+  { key: 'packing', label: 'Packing' },
+  { key: 'moq', label: 'MOQ' },
+  { key: 'leadTime', label: 'Lead time' },
+  { key: 'certifications', label: 'Certifications' },
+  { key: 'care', label: 'Care' },
+];
+export const DEFAULT_CATALOGUE_FIELDS = ['photo', 'sizes', 'gsm', 'composition', 'colorways'];
+// Mirrors MAX_DETAILS_SIX_UP in the backend: the compact layout only has room for this many details.
+export const MAX_DETAILS_SIX_UP = 8;
+export interface Catalogue {
+  id: number;
+  name: string;
+  customerId: number | null;
+  customer: { id: number; name: string } | null;
+  layout: CatalogueLayout;
+  fields: string[];
+  designIds: number[];
+  createdById: number;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const sizeLabel2 = (s: DesignSize) => `${s.widthCm} x ${s.lengthCm} cm${s.gsm ? ` / ${s.gsm} GSM` : ''}`;
+export const distinctGsm = (d: Pick<Design, 'sizes'>) => [...new Set(d.sizes.map((s) => s.gsm).filter((g): g is number => !!g))].sort((a, b) => a - b);

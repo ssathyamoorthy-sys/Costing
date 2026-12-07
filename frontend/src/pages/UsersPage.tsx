@@ -22,7 +22,7 @@ interface ManagedUser {
 // A manager handles at most this many merchandisers (mirrors MAX_TEAM_SIZE in the backend).
 const MAX_TEAM_SIZE = 3;
 
-const ROLES: Role[] = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'PURCHASE', 'SUPERVISOR', 'FINANCE_MANAGER', 'ADMIN'];
+const ROLES: Role[] = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'PURCHASE', 'SUPERVISOR', 'FINANCE_MANAGER', 'ADMIN'];
 
 export function UsersPage() {
   const { user: me } = useAuth();

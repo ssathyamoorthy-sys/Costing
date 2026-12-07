@@ -6,6 +6,7 @@ import type {
   CostCheckResult,
   CostingBreakup,
   CustomerPricingHistoryRow,
+  Design,
   ExtractionResult,
   HsnCode,
   Incoterm,
@@ -25,6 +26,7 @@ import type {
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { AiExtractModal } from '../components/AiExtractModal';
+import { DesignPicker } from '../components/DesignPicker';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useRecentItems } from '../hooks/useRecentItems';
@@ -288,6 +290,8 @@ export function QuoteDetailPage() {
   const [form, setForm] = useState<SetForm>(emptySetForm());
   const [mode, setMode] = useState<'single' | 'bundle'>('single');
   const [showYarnEditorSingle, setShowYarnEditorSingle] = useState(false);
+  // Which segment the "Pick from library" dialog is open for (null = closed).
+  const [designPickerSeg, setDesignPickerSeg] = useState<number | null>(null);
   // "New article (same yarn mix)": which existing set the open form was started from (banner only).
   const [newArticleFromSetNo, setNewArticleFromSetNo] = useState<number | null>(null);
   // Optional "also save this set as a template" on the form itself, so it isn't a separate
@@ -501,6 +505,23 @@ export function QuoteDetailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state]);
 
+  // Arriving here from "Quote this design" in the product library: open a new set already filled
+  // in from that design (once its master data has loaded), then clear the router state.
+  useEffect(() => {
+    const state = location.state as { designPrefill?: { designId: number; sizeIndex: number } } | null;
+    const prefill = state?.designPrefill;
+    if (!prefill || !quote || products.length === 0) return;
+    navigate(location.pathname, { replace: true });
+    api
+      .get<Design>(`/designs/${prefill.designId}`)
+      .then((d) => {
+        startNewSet();
+        applyDesignToSegment(0, d, prefill.sizeIndex);
+      })
+      .catch((e) => setError(`Could not load the library design: ${e instanceof ApiError ? e.message : String(e)}`));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state, products.length, quote?.id]);
+
   // Unsaved-changes guard for the Set form: a snapshot of `form` is taken right after the form
   // opens (or its content is replaced wholesale - loading a template, an AI pre-fill), and
   // `formDirty` is just whether `form` has since diverged from that snapshot. Warn on tab
@@ -616,6 +637,43 @@ export function QuoteDetailPage() {
     setAiHints(null);
     setAttemptedSubmit(false);
     setShowForm(true);
+  }
+
+  // Fills one segment from a product-library design: the costing product it is linked to (and so
+  // that product's default yarn recipe), the item type, and the chosen size/GSM. Colour, quantity
+  // and target price are the merchandiser's to enter - a design's colourway names aren't
+  // processing-charge colours, so they are deliberately not copied.
+  function applyDesignToSegment(segIdx: number, design: Design, sizeIndex: number) {
+    const size = design.sizes[sizeIndex] ?? design.sizes[0];
+    const product = design.productId ? products.find((p) => p.id === design.productId) : undefined;
+    setForm((f) => ({
+      ...f,
+      articleRef: f.articleRef.trim() ? f.articleRef : design.code,
+      segments: f.segments.map((seg, i) =>
+        i !== segIdx
+          ? seg
+          : {
+              ...seg,
+              items: seg.items.map((it, ii) =>
+                ii !== 0
+                  ? it
+                  : {
+                      ...it,
+                      itemTypeId: design.itemTypeId ?? it.itemTypeId,
+                      widthCm: size ? String(size.widthCm) : it.widthCm,
+                      lengthCm: size ? String(size.lengthCm) : it.lengthCm,
+                      gsm: size?.gsm ? String(size.gsm) : it.gsm,
+                    },
+              ),
+            },
+      ),
+    }));
+    if (product) setSegmentProduct(segIdx, product.id);
+    setImportMessage(
+      `Filled in from library design ${design.code} - ${design.name}${size ? ` (${size.widthCm} x ${size.lengthCm} cm${size.gsm ? `, ${size.gsm} GSM` : ''})` : ''}.` +
+        (product ? '' : ' It is not linked to a costing product, so pick the Product yourself.') +
+        ' Now enter the colour, quantity and target price.',
+    );
   }
 
   // Starts a brand-new set (its own Article Ref#, target price, quantity and "Save as template")
@@ -2706,6 +2764,9 @@ export function QuoteDetailPage() {
                   </span>
                 )}
                 <FieldError show={attemptedSubmit && !seg.productId} message="Pick a product." />
+                <button type="button" className="btn small" style={{ marginTop: 6, alignSelf: 'flex-start' }} onClick={() => setDesignPickerSeg(segIdx)} title="Choose a design from the product library to fill in the product, item type and size">
+                  Pick from library...
+                </button>
               </div>
 
               {mode === 'bundle' || showYarnEditorSingle ? (
@@ -3000,6 +3061,18 @@ export function QuoteDetailPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {designPickerSeg !== null && (
+        <DesignPicker
+          title="Pick a design from the library"
+          mode="single"
+          onClose={() => setDesignPickerSeg(null)}
+          onConfirm={(chosen, sizeIndex) => {
+            applyDesignToSegment(designPickerSeg, chosen[0], sizeIndex);
+            setDesignPickerSeg(null);
+          }}
+        />
       )}
 
       {showAiExtractForNewSet && (

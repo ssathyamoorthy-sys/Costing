@@ -9,7 +9,7 @@ export const usersRouter = Router();
 usersRouter.use(requireAuth);
 usersRouter.use(requireRole('ADMIN'));
 
-const ROLES = ['PURCHASE', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'ADMIN', 'FINANCE_MANAGER'] as const;
+const ROLES = ['PURCHASE', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'ADMIN', 'FINANCE_MANAGER'] as const;
 
 // Org-structure rules for "who reports to whom". Returns a message to show the admin, or null
 // when the (role, manager) combination is allowed. `userId` is the user being edited (so they

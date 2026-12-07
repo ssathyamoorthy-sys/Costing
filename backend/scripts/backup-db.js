@@ -13,8 +13,10 @@ const fs = require('fs');
 const { PrismaClient } = require('@prisma/client');
 
 const BACKUP_DIR = path.join(__dirname, '..', '..', 'deploy', 'backups', 'scheduled');
-// Keep 30 days of nightly backups - about 1.5MB/month at this app's measured growth rate
-// (see the storage review), so this is a trivial amount of disk even over a year.
+// Keep 30 days of nightly backups. Each backup is a full copy of the database. Before the product
+// library that was trivial (~1.5MB/month of growth), but design photos are stored in the database
+// itself (~0.2-0.5MB each), so a large library makes every backup - and therefore this folder,
+// at 30 copies - much bigger. Lower RETENTION_DAYS if disk space on the server is tight.
 const RETENTION_DAYS = 30;
 
 function timestamp() {

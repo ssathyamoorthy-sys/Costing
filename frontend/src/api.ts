@@ -1,4 +1,5 @@
 import type { ExtractionResult } from './types';
+import { makePhotoPair } from './lib/images';
 
 const TOKEN_KEY = 'ttc_token';
 
@@ -100,4 +101,46 @@ export async function openBinary(path: string, filename: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/** Adds one picture to a design: the browser shrinks it to a full-size and a thumbnail JPEG first
+ * (see lib/images.ts), so a phone photo of several MB becomes ~200KB before it ever leaves. */
+export async function uploadDesignPhoto(designId: number, file: File): Promise<{ id: number }> {
+  const { photo, thumb } = await makePhotoPair(file);
+  const form = new FormData();
+  form.append('photo', photo, 'photo.jpg');
+  form.append('thumb', thumb, 'thumb.jpg');
+  form.append('fileName', file.name);
+  const token = getToken();
+  const res = await fetch(`/api/designs/${designId}/photos`, { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : undefined, body: form });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : undefined;
+  if (!res.ok) throw new ApiError(res.status, data);
+  return data as { id: number };
+}
+
+/** Fetches a protected binary (a design photo) and returns an object URL for an <img>. An <img src>
+ * can't send the auth header itself, so the picture is fetched here and shown from memory. */
+const objectUrlCache = new Map<string, Promise<string>>();
+export function fetchObjectUrl(path: string): Promise<string> {
+  let p = objectUrlCache.get(path);
+  if (!p) {
+    const token = getToken();
+    p = fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} }).then(async (res) => {
+      if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+      return URL.createObjectURL(await res.blob());
+    });
+    // A failed fetch must not be remembered, or the picture could never load again this session.
+    p.catch(() => objectUrlCache.delete(path));
+    objectUrlCache.set(path, p);
+  }
+  return p;
+}
+
+/** Returns a PDF/binary GET as an object URL (for the in-page catalogue preview). */
+export async function fetchBlobUrl(path: string): Promise<string> {
+  const token = getToken();
+  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => ({})));
+  return URL.createObjectURL(await res.blob());
 }

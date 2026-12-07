@@ -10,7 +10,7 @@ datasource db {
 // SQLite has no native enum support in Prisma, so these are plain strings.
 // Allowed values are enforced in the application layer (see src/lib/auth.ts,
 // src/lib/rates.ts, src/routes/quotes.ts):
-//   Role:        PURCHASE | SUPERVISOR | MERCHANDISER | SENIOR_MERCHANDISER | ADMIN | FINANCE_MANAGER
+//   Role:        PURCHASE | SUPERVISOR | MERCHANDISER | SENIOR_MERCHANDISER | DESIGNER | ADMIN | FINANCE_MANAGER
 //   RateStatus:  PENDING | APPROVED | REJECTED
 //   QuoteStatus: DRAFT | PENDING_APPROVAL | RETURNED | APPROVED | REJECTED | SENT | WON | LOST
 
@@ -46,6 +46,10 @@ model User {
   quoteTemplateGroups QuoteTemplateGroup[]
   auditLogs          AuditLog[]
   scenarioRules      ScenarioRule[]
+
+  designsCreated Design[]    @relation("DesignsCreated")
+  designsUpdated Design[]    @relation("DesignsUpdated")
+  catalogues     Catalogue[]
 }
 
 model RawMaterial {
@@ -94,6 +98,8 @@ model ItemType {
 
   quoteLineItems QuoteLineSegmentItem[]
   templateItems  QuoteTemplateSegmentItem[]
+
+  designs Design[]
 }
 
 // Duty Drawback / RoDTEP incentive master, controlled by Supervisor/Admin. Chosen per
@@ -161,6 +167,9 @@ model Product {
   quoteLineSegments QuoteLineSegment[]
   templateSegments  QuoteTemplateSegment[]
   scenarioRules     ScenarioRule[]
+
+  // Library designs that quote against this costing product.
+  designs Design[]
 }
 
 model ProductYarnComponent {
@@ -230,6 +239,8 @@ model Customer {
   quotes Quote[]
   quoteTemplates QuoteTemplate[]
   quoteTemplateGroups QuoteTemplateGroup[]
+
+  catalogues Catalogue[]
 }
 
 model ExchangeRate {
@@ -700,4 +711,113 @@ model AuditLog {
 
   @@index([entityType, entityId])
   @@index([entityType, createdAt])
+}
+
+// --- Product library & catalogues ----------------------------------------------------------
+// The library is the visual/specification side of a product: photos, sizes, composition, colourways.
+// It is deliberately separate from Product (the costing recipe) - a Designer maintains it and never
+// sees a cost - but a design can be linked to a Product so quoting a design pre-fills the quote.
+// Nothing in here ever carries a price.
+
+model Design {
+  id             Int      @id @default(autoincrement())
+  code           String   @unique
+  name           String
+  category       String?  // Bath towel, Hand towel, Face towel, ...
+  collection     String?  // season / range
+  construction   String?  // weave: terry, dobby border, jacquard...
+  composition    String?
+  finish         String?
+  packing        String?
+  care           String?
+  certifications String?
+  tags           String?  // comma separated, searched with the code and name
+  moqPcs         Int?
+  leadTimeDays   Int?
+  // [{ name, hex? }] - what the design is offered in. Purely descriptive (a catalogue colour is
+  // not necessarily a Processing Charge colour, so quoting never pre-fills colour from here).
+  colorwaysJson  String   @default("[]")
+  // DRAFT is visible only to the Designer/Supervisor/Admin; PUBLISHED is visible to merchandisers
+  // and can go into catalogues.
+  status         String   @default("DRAFT")
+
+  // Optional link used to pre-fill a quote: the costing product (quality) and the item type.
+  productId      Int?
+  product        Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  itemTypeId     Int?
+  itemType       ItemType? @relation(fields: [itemTypeId], references: [id], onDelete: SetNull)
+
+  createdById    Int
+  createdBy      User     @relation("DesignsCreated", fields: [createdById], references: [id])
+  updatedById    Int?
+  updatedBy      User?    @relation("DesignsUpdated", fields: [updatedById], references: [id])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sizes          DesignSize[]
+  photos         DesignPhoto[]
+  catalogueItems CatalogueItem[]
+
+  @@index([status])
+}
+
+// One size the design is made in (and, with the link above, can be quoted in).
+model DesignSize {
+  id        Int    @id @default(autoincrement())
+  designId  Int
+  design    Design @relation(fields: [designId], references: [id], onDelete: Cascade)
+  widthCm   Float
+  lengthCm  Float
+  gsm       Float?
+  sortOrder Int    @default(0)
+
+  @@index([designId])
+}
+
+// Photos are stored inside the database file itself (like a quote's Purchase Order), so the
+// existing backup scripts carry them with no separate uploads folder to forget. The browser
+// shrinks each picture before upload: `data` is the full-size JPEG/PNG (long edge ~1400px) and
+// `thumbData` a small one for grids and dense catalogue layouts.
+model DesignPhoto {
+  id        Int      @id @default(autoincrement())
+  designId  Int
+  design    Design   @relation(fields: [designId], references: [id], onDelete: Cascade)
+  sortOrder Int      @default(0) // the lowest is the cover
+  fileName  String?
+  mimeType  String
+  data      Bytes
+  thumbData Bytes
+  createdAt DateTime @default(now())
+
+  @@index([designId, sortOrder])
+}
+
+// A named, saved selection of designs for a customer, exported as a PDF. No prices, ever.
+model Catalogue {
+  id          Int      @id @default(autoincrement())
+  name        String
+  customerId  Int?
+  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  // TWO_UP | FOUR_UP | SIX_UP (designs per A4 page)
+  layout      String   @default("FOUR_UP")
+  // JSON array of which details to print under each photo, e.g. ["photo","sizes","gsm"]
+  fieldsJson  String   @default("[]")
+  createdById Int
+  createdBy   User     @relation(fields: [createdById], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items       CatalogueItem[]
+}
+
+model CatalogueItem {
+  id          Int       @id @default(autoincrement())
+  catalogueId Int
+  catalogue   Catalogue @relation(fields: [catalogueId], references: [id], onDelete: Cascade)
+  designId    Int
+  design      Design    @relation(fields: [designId], references: [id], onDelete: Cascade)
+  sortOrder   Int       @default(0)
+
+  @@unique([catalogueId, designId])
+  @@index([catalogueId, sortOrder])
 }

@@ -229,7 +229,7 @@ const lineFull = {
 // team's, Purchase can't read quotes at all, Supervisor/Admin can read any. Returns the error to
 // send, or null if the read is allowed.
 async function visibilityError(quote: { createdById: number }, user: { role: string; userId: number }): Promise<{ status: number; error: string } | null> {
-  if (user.role === 'PURCHASE') return { status: 403, error: 'Quotes are not visible to this role' };
+  if (user.role === 'PURCHASE' || user.role === 'DESIGNER') return { status: 403, error: 'Quotes are not visible to this role' };
   if (user.role === 'MERCHANDISER' && quote.createdById !== user.userId) return { status: 403, error: 'Not your quote' };
   if (user.role === 'SENIOR_MERCHANDISER' && quote.createdById !== user.userId && !(await isOnTeamOf(user.userId, quote.createdById))) {
     return { status: 403, error: "Not your quote or your team's" };
@@ -241,7 +241,7 @@ async function visibilityError(quote: { createdById: number }, user: { role: str
 // Admin see everything; Purchase has no business reason to see quote data at all (it isn't
 // in their nav either - see Layout.tsx) so it's blocked outright.
 quotesRouter.get('/', async (req, res) => {
-  if (req.user!.role === 'PURCHASE') return res.status(403).json({ error: 'Quotes are not visible to this role' });
+  if (req.user!.role === 'PURCHASE' || req.user!.role === 'DESIGNER') return res.status(403).json({ error: 'Quotes are not visible to this role' });
 
   const mine = req.query.mine === 'true';
   const { role, userId } = req.user!;

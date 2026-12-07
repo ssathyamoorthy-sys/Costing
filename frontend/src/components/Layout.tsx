@@ -8,7 +8,7 @@ import { ROLE_LABELS, type Notification, type Role } from '../types';
 // immediately instead of waiting for its next 30s poll.
 export const NOTIFICATIONS_CHANGED = 'notifications-changed';
 
-const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'];
+const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'FINANCE_MANAGER'];
 
 // Grouped by what each page is for, so the ten master-data pages stop burying Quotes and
 // Reports in one flat list. A section's heading only renders if the role can see at least one
@@ -27,6 +27,13 @@ const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; 
       { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'] },
       { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
       { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
+    ],
+  },
+  {
+    title: 'Library',
+    items: [
+      { to: '/library', label: 'Product Library', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER'] },
+      { to: '/catalogues', label: 'Catalogues', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
     ],
   },
   {
