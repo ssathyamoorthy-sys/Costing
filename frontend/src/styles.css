@@ -213,6 +213,8 @@ tr:hover td { background: var(--blue-light); }
 .badge.rejected { color: var(--danger); border-color: #f3c6c0; background: var(--danger-bg); }
 .badge.draft { color: var(--text-muted); border-color: var(--border); background: #eef0f4; }
 .badge.sent { color: var(--blue); border-color: #bfe0f5; background: var(--blue-light); }
+/* Sent back for correction: needs the merchandiser, so it's warmer than the neutral "waiting" pending. */
+.badge.returned { color: #a24b00; border-color: #f3cfa5; background: #fff0e0; }
 
 .alert { padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 14px; }
 .alert.error { background: var(--danger-bg); color: var(--danger); }

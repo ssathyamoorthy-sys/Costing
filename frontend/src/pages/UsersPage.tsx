@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../AuthContext';
-import type { Role } from '../types';
+import { ROLE_LABELS, type Role } from '../types';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SortableTh } from '../components/SortableTh';
@@ -14,10 +14,15 @@ interface ManagedUser {
   email: string | null;
   role: Role;
   active: boolean;
+  managerId: number | null;
+  manager?: { name: string } | null;
   createdAt: string;
 }
 
-const ROLES: Role[] = ['MERCHANDISER', 'PURCHASE', 'SUPERVISOR', 'FINANCE_MANAGER', 'ADMIN'];
+// A manager handles at most this many merchandisers (mirrors MAX_TEAM_SIZE in the backend).
+const MAX_TEAM_SIZE = 3;
+
+const ROLES: Role[] = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'PURCHASE', 'SUPERVISOR', 'FINANCE_MANAGER', 'ADMIN'];
 
 export function UsersPage() {
   const { user: me } = useAuth();
@@ -31,6 +36,7 @@ export function UsersPage() {
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<Role>('MERCHANDISER');
+  const [newManagerId, setNewManagerId] = useState<number | ''>('');
   const [newPassword, setNewPassword] = useState('');
 
   const [resetFor, setResetFor] = useState<ManagedUser | null>(null);
@@ -60,12 +66,20 @@ export function UsersPage() {
 
   async function createUser() {
     try {
-      await api.post('/users', { username: newUsername, name: newName, email: newEmail || undefined, role: newRole, password: newPassword });
+      await api.post('/users', {
+        username: newUsername,
+        name: newName,
+        email: newEmail || undefined,
+        role: newRole,
+        managerId: newRole === 'MERCHANDISER' && newManagerId !== '' ? newManagerId : undefined,
+        password: newPassword,
+      });
       setNewForm(false);
       setNewUsername('');
       setNewName('');
       setNewEmail('');
       setNewRole('MERCHANDISER');
+      setNewManagerId('');
       setNewPassword('');
       setSuccess('User created.');
       load();
@@ -82,6 +96,20 @@ export function UsersPage() {
       setError(e instanceof ApiError ? e.message : String(e));
     }
   }
+
+  async function updateManager(u: ManagedUser, managerId: number | null) {
+    try {
+      await api.put(`/users/${u.id}`, { managerId });
+      load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
+  // Active managers, with how many active merchandisers each already has (for the "2/3" hint
+  // and to grey out a full team).
+  const managers = users.filter((u) => u.role === 'SENIOR_MERCHANDISER' && u.active);
+  const teamSize = (managerId: number) => users.filter((u) => u.managerId === managerId && u.active).length;
 
   async function toggleActive(u: ManagedUser) {
     try {
@@ -124,6 +152,7 @@ export function UsersPage() {
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Email" sortKey="email" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Role" sortKey="role" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <th>Reports to</th>
               <SortableTh label="Status" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th className="right">Action</th>
             </tr>
@@ -138,10 +167,30 @@ export function UsersPage() {
                   <select value={u.role} onChange={(e) => updateRole(u, e.target.value as Role)} disabled={u.id === me?.id}>
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
-                        {r}
+                        {ROLE_LABELS[r]}
                       </option>
                     ))}
                   </select>
+                </td>
+                <td>
+                  {u.role === 'MERCHANDISER' ? (
+                    <select
+                      aria-label={`Manager of ${u.username}`}
+                      value={u.managerId ?? ''}
+                      onChange={(e) => updateManager(u, e.target.value === '' ? null : Number(e.target.value))}
+                    >
+                      <option value="">- no manager -</option>
+                      {managers.map((m) => (
+                        <option key={m.id} value={m.id} disabled={m.id !== u.managerId && teamSize(m.id) >= MAX_TEAM_SIZE}>
+                          {m.name} ({teamSize(m.id)}/{MAX_TEAM_SIZE})
+                        </option>
+                      ))}
+                    </select>
+                  ) : u.role === 'SENIOR_MERCHANDISER' ? (
+                    <span className="muted">Team: {teamSize(u.id)}/{MAX_TEAM_SIZE}</span>
+                  ) : (
+                    <span className="muted">-</span>
+                  )}
                 </td>
                 <td>
                   <span className={`badge ${u.active ? 'approved' : 'rejected'}`}>{u.active ? 'Active' : 'Inactive'}</span>
@@ -180,11 +229,24 @@ export function UsersPage() {
               <select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 {ROLES.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    {ROLE_LABELS[r]}
                   </option>
                 ))}
               </select>
             </div>
+            {newRole === 'MERCHANDISER' && (
+              <div className="field">
+                <label>Reports to (optional)</label>
+                <select value={newManagerId} onChange={(e) => setNewManagerId(e.target.value === '' ? '' : Number(e.target.value))}>
+                  <option value="">- no manager -</option>
+                  {managers.map((m) => (
+                    <option key={m.id} value={m.id} disabled={teamSize(m.id) >= MAX_TEAM_SIZE}>
+                      {m.name} ({teamSize(m.id)}/{MAX_TEAM_SIZE})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="field">
               <label>Temporary password</label>
               <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" />

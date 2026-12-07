@@ -10,9 +10,9 @@ datasource db {
 // SQLite has no native enum support in Prisma, so these are plain strings.
 // Allowed values are enforced in the application layer (see src/lib/auth.ts,
 // src/lib/rates.ts, src/routes/quotes.ts):
-//   Role:        PURCHASE | SUPERVISOR | MERCHANDISER | ADMIN | FINANCE_MANAGER
+//   Role:        PURCHASE | SUPERVISOR | MERCHANDISER | SENIOR_MERCHANDISER | ADMIN | FINANCE_MANAGER
 //   RateStatus:  PENDING | APPROVED | REJECTED
-//   QuoteStatus: DRAFT | PENDING_APPROVAL | APPROVED | REJECTED | SENT | WON | LOST
+//   QuoteStatus: DRAFT | PENDING_APPROVAL | RETURNED | APPROVED | REJECTED | SENT | WON | LOST
 
 model User {
   id           Int      @id @default(autoincrement())
@@ -24,6 +24,14 @@ model User {
   active       Boolean  @default(true)
   createdAt    DateTime @default(now())
 
+  // Org structure: a MERCHANDISER reports to one SENIOR_MERCHANDISER (a manager handles at most
+  // MAX_TEAM_SIZE of them - see lib/team.ts), who can see - read-only - the quotes their team
+  // creates. Null for everyone else, and for a merchandiser not yet assigned to a team.
+  managerId    Int?
+  manager      User?    @relation("Team", fields: [managerId], references: [id], onDelete: SetNull)
+  teamMembers  User[]   @relation("Team")
+
+  quoteReturns       QuoteReturn[]               @relation("QuoteReturnsBy")
   enteredRates       RawMaterialRate[]           @relation("EnteredRates")
   approvedRates      RawMaterialRate[]           @relation("ApprovedRates")
   materialOverrides  QuoteLineSegmentMaterialOverride[]
@@ -313,6 +321,26 @@ model Quote {
 
   lines     QuoteLine[]
   revisions QuoteRevision[]
+  // Every time a reviewer sent this quote back for correction (newest first when read).
+  returns   QuoteReturn[]
+}
+
+// One "send back for correction" round: a reviewer (Supervisor/Admin, or the owner's manager)
+// returns a PENDING_APPROVAL quote to its merchandiser with remarks; the quote goes to status
+// RETURNED, becomes editable by its owner again, and is re-submitted from there.
+// resubmittedAt is stamped when that happens, so an open (null) row = still waiting on the
+// merchandiser. Rows are never deleted - they're the correction history.
+model QuoteReturn {
+  id            Int       @id @default(autoincrement())
+  quoteId       Int
+  quote         Quote     @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  remarks       String
+  returnedById  Int
+  returnedBy    User      @relation("QuoteReturnsBy", fields: [returnedById], references: [id])
+  returnedAt    DateTime  @default(now())
+  resubmittedAt DateTime?
+
+  @@index([quoteId])
 }
 
 // A point-in-time snapshot of a quote's pricing, taken automatically right before any

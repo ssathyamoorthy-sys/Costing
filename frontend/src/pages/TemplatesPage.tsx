@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
-import type { Customer, QuoteTemplate, QuoteTemplateGroup, QuoteTemplateGroupSummary, QuoteTemplateSummary } from '../types';
+import { isMerchandisingRole, type Customer, type QuoteTemplate, type QuoteTemplateGroup, type QuoteTemplateGroupSummary, type QuoteTemplateSummary } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
@@ -14,7 +14,7 @@ function templateSizeLabel(item: { lengthCm: number; widthCm: number; fabricCons
 
 export function TemplatesPage() {
   const { user } = useAuth();
-  const canEdit = user?.role === 'MERCHANDISER' || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const canEdit = isMerchandisingRole(user?.role) || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerId, setCustomerId] = useState<number | ''>('');

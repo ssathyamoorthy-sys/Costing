@@ -117,7 +117,7 @@ reportsRouter.get('/win-loss', async (req, res) => {
 reportsRouter.get('/sales-by-customer', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { not: 'DRAFT' }, createdAt: dateRangeWhere(from, to) },
+    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dateRangeWhere(from, to) },
     include: quoteFull,
   });
 
@@ -155,7 +155,7 @@ reportsRouter.get('/sales-by-customer', async (req, res) => {
 reportsRouter.get('/sales-by-region', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { not: 'DRAFT' }, createdAt: dateRangeWhere(from, to) },
+    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dateRangeWhere(from, to) },
     include: quoteFull,
   });
 
@@ -174,7 +174,7 @@ reportsRouter.get('/sales-by-region', async (req, res) => {
 // --- 5. Margin & profitability ---
 reportsRouter.get('/margin-profitability', async (req, res) => {
   const groupBy = (req.query.groupBy as string) === 'product' ? 'product' : 'customer';
-  const quotes = await prisma.quote.findMany({ where: { status: { not: 'DRAFT' } }, include: quoteFull });
+  const quotes = await prisma.quote.findMany({ where: { status: { notIn: ['DRAFT', 'RETURNED'] } }, include: quoteFull });
 
   interface Agg {
     key: string;
@@ -254,7 +254,7 @@ reportsRouter.get('/price-erosion', async (req, res) => {
 
 // --- 7. Duty Drawback (DBK) summary ---
 reportsRouter.get('/dbk-summary', async (req, res) => {
-  const quotes = await prisma.quote.findMany({ where: { status: { not: 'DRAFT' } }, include: quoteFull });
+  const quotes = await prisma.quote.findMany({ where: { status: { notIn: ['DRAFT', 'RETURNED'] } }, include: quoteFull });
 
   const rows = new Map<string, { hsCode: string; description: string; currency: string; itemCount: number; totalIncentiveValue: number }>();
   for (const q of quotes) {
@@ -360,7 +360,7 @@ reportsRouter.get('/pricing-history', async (req, res) => {
   if (!productId) return res.status(400).json({ error: 'productId is required' });
 
   const segments = await prisma.quoteLineSegment.findMany({
-    where: { productId, quoteLine: { quote: { status: { not: 'DRAFT' } } } },
+    where: { productId, quoteLine: { quote: { status: { notIn: ['DRAFT', 'RETURNED'] } } } },
     include: {
       quoteLine: { include: { quote: { select: { quoteNo: true, currency: true, createdAt: true, customer: { select: { name: true } } } } } },
       items: { include: { itemType: true } },
@@ -405,7 +405,7 @@ reportsRouter.get('/pricing-history', async (req, res) => {
 reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
   const customerId = req.query.customerId ? Number(req.query.customerId) : undefined;
   const quotes = await prisma.quote.findMany({
-    where: { status: { not: 'DRAFT' }, customerId },
+    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, customerId },
     include: quoteFull,
     orderBy: { createdAt: 'asc' },
   });

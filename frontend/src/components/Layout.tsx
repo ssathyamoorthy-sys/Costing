@@ -2,13 +2,13 @@ import { Link, NavLink, Outlet } from 'react-router-dom';
 import { Fragment, useEffect, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { api } from '../api';
-import type { Notification, Role } from '../types';
+import { ROLE_LABELS, type Notification, type Role } from '../types';
 
 // Fired on window by anything that changes read state, so the unread badge below refreshes
 // immediately instead of waiting for its next 30s poll.
 export const NOTIFICATIONS_CHANGED = 'notifications-changed';
 
-const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'FINANCE_MANAGER'];
+const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'];
 
 // Grouped by what each page is for, so the ten master-data pages stop burying Quotes and
 // Reports in one flat list. A section's heading only renders if the role can see at least one
@@ -24,8 +24,8 @@ const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; 
   {
     title: 'Quoting',
     items: [
-      { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'FINANCE_MANAGER'] },
-      { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER'] },
+      { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'] },
+      { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
       { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
     ],
   },
@@ -49,14 +49,6 @@ const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; 
     items: [{ to: '/users', label: 'User Rights', roles: ['ADMIN'] }],
   },
 ];
-
-const ROLE_LABELS: Record<Role, string> = {
-  ADMIN: 'Administrator',
-  SUPERVISOR: 'Supervisor',
-  PURCHASE: 'Purchase',
-  MERCHANDISER: 'Merchandiser',
-  FINANCE_MANAGER: 'Finance Manager',
-};
 
 export function Layout() {
   const { user, logout } = useAuth();

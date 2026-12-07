@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import type { Customer, ExtractionResult, Quote } from '../types';
+import { isMerchandisingRole, type Customer, type ExtractionResult, type Quote } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
@@ -11,10 +11,12 @@ import { SortableTh } from '../components/SortableTh';
 import { useRecentItems } from '../hooks/useRecentItems';
 import { useSortableTable } from '../hooks/useSortableTable';
 
-const STATUS_OPTIONS = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'SENT', 'CONVERTED_TO_ORDER', 'LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
+const STATUS_OPTIONS = ['DRAFT', 'PENDING_APPROVAL', 'RETURNED', 'APPROVED', 'REJECTED', 'SENT', 'CONVERTED_TO_ORDER', 'LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
 
 function statusLabel(status: string) {
   switch (status) {
+    case 'RETURNED':
+      return 'Returned for correction';
     case 'CONVERTED_TO_ORDER':
       return 'Converted to Order';
     case 'LOST_PRICE':
@@ -50,6 +52,8 @@ function statusBadgeClass(status: string) {
       return 'draft';
     case 'PENDING_APPROVAL':
       return 'pending';
+    case 'RETURNED':
+      return 'returned';
     case 'APPROVED':
     case 'CONVERTED_TO_ORDER':
       return 'approved';
@@ -79,6 +83,7 @@ export function QuotesListPage() {
   const [recentCustomers, pushRecentCustomer] = useRecentItems('customer');
   const [filterText, setFilterText] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [filterOwner, setFilterOwner] = useState('');
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
 
@@ -119,10 +124,19 @@ export function QuotesListPage() {
     }
   }
 
-  const canCreate = user?.role === 'MERCHANDISER' || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const canCreate = isMerchandisingRole(user?.role) || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+
+  // Everyone but a plain Merchandiser (who only ever sees their own) can see several people's
+  // quotes - a Senior Merchandiser their team's, Supervisor/Admin/Finance everyone's - so offer a
+  // "whose" filter built from the quotes actually loaded.
+  const owners = Array.from(new Map(quotes.map((q) => [q.createdById, q.createdBy?.name ?? `User ${q.createdById}`])).entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  const showOwnerFilter = user?.role !== 'MERCHANDISER' && owners.length > 1;
+  // Quotes sent back to this user for correction - surfaced as a banner so they aren't missed.
+  const myReturnedCount = quotes.filter((q) => q.status === 'RETURNED' && q.createdById === user?.id).length;
 
   const filteredQuotes = quotes.filter((q) => {
     if (filterStatus && q.status !== filterStatus) return false;
+    if (filterOwner && String(q.createdById) !== filterOwner) return false;
     if (!filterText.trim()) return true;
     const needle = filterText.trim().toLowerCase();
     return (
@@ -149,7 +163,7 @@ export function QuotesListPage() {
   );
   // Reset to page 1 whenever the filtered/sorted set changes shape, so a filter that narrows
   // the list never leaves the view stranded on a now-empty page.
-  useEffect(() => setPage(1), [filterText, filterStatus, sortKey, sortDir]);
+  useEffect(() => setPage(1), [filterText, filterStatus, filterOwner, sortKey, sortDir]);
   const totalPages = Math.max(1, Math.ceil(sortedQuotes.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedQuotes = sortedQuotes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -170,6 +184,14 @@ export function QuotesListPage() {
         )}
       </div>
       {error && <Alert type="error">{error}</Alert>}
+      {myReturnedCount > 0 && (
+        <Alert type="warning">
+          {myReturnedCount} of your quote{myReturnedCount === 1 ? ' was' : 's were'} sent back for correction.{' '}
+          <button className="btn small" onClick={() => setFilterStatus('RETURNED')}>
+            Show {myReturnedCount === 1 ? 'it' : 'them'}
+          </button>
+        </Alert>
+      )}
       {loading ? (
         <p className="muted">Loading...</p>
       ) : (
@@ -189,12 +211,24 @@ export function QuotesListPage() {
             </option>
           ))}
         </select>
-        {(filterText || filterStatus) && (
+        {showOwnerFilter && (
+          <select value={filterOwner} onChange={(e) => setFilterOwner(e.target.value)} aria-label="Created by">
+            <option value="">{user?.role === 'SENIOR_MERCHANDISER' ? 'Me and my team' : 'All creators'}</option>
+            {owners.map(([id, name]) => (
+              <option key={id} value={String(id)}>
+                {name}
+                {id === user?.id ? ' (me)' : ''}
+              </option>
+            ))}
+          </select>
+        )}
+        {(filterText || filterStatus || filterOwner) && (
           <button
             className="btn small"
             onClick={() => {
               setFilterText('');
               setFilterStatus('');
+              setFilterOwner('');
             }}
           >
             Clear filters

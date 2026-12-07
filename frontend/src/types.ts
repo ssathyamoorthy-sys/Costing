@@ -1,4 +1,17 @@
-export type Role = 'PURCHASE' | 'SUPERVISOR' | 'MERCHANDISER' | 'ADMIN' | 'FINANCE_MANAGER';
+export type Role = 'PURCHASE' | 'SUPERVISOR' | 'MERCHANDISER' | 'SENIOR_MERCHANDISER' | 'ADMIN' | 'FINANCE_MANAGER';
+
+// One line for every place a role is shown to a person (the raw value is for code, not people).
+export const ROLE_LABELS: Record<Role, string> = {
+  ADMIN: 'Administrator',
+  SUPERVISOR: 'Supervisor',
+  PURCHASE: 'Purchase',
+  MERCHANDISER: 'Merchandiser',
+  SENIOR_MERCHANDISER: 'Senior Merchandiser',
+  FINANCE_MANAGER: 'Finance Manager',
+};
+
+// Both roles build quotes; the senior one also oversees a small team (see backend/src/lib/team.ts).
+export const isMerchandisingRole = (role?: Role) => role === 'MERCHANDISER' || role === 'SENIOR_MERCHANDISER';
 
 export interface User {
   id: number;
@@ -171,6 +184,7 @@ export interface ExchangeRate {
 export type QuoteStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
+  | 'RETURNED'
   | 'APPROVED'
   | 'REJECTED'
   | 'SENT'
@@ -329,6 +343,14 @@ export interface QuoteLine {
 
 export type Incoterm = 'FOB' | 'CFR' | 'CIF' | 'DOOR_DELIVERY';
 
+export interface QuoteReturn {
+  id: number;
+  remarks: string;
+  returnedAt: string;
+  resubmittedAt: string | null;
+  returnedBy: { name: string };
+}
+
 export interface Quote {
   id: number;
   quoteNo: string;
@@ -337,8 +359,10 @@ export interface Quote {
   customer: Customer;
   status: QuoteStatus;
   createdById: number;
-  createdBy?: { name: string };
+  createdBy?: { name: string; managerId?: number | null };
   approvedBy?: { name: string } | null;
+  // Every time a reviewer sent this quote back for correction, newest first.
+  returns?: QuoteReturn[];
   remarks?: string | null;
   validityDate?: string | null;
   paymentTerms?: string | null;

@@ -58,6 +58,8 @@ function statusBadgeClass(status: string) {
       return 'draft';
     case 'PENDING_APPROVAL':
       return 'pending';
+    case 'RETURNED':
+      return 'returned';
     case 'APPROVED':
     case 'CONVERTED_TO_ORDER':
       return 'approved';
@@ -75,6 +77,8 @@ function statusBadgeClass(status: string) {
 
 function statusLabel(status: string) {
   switch (status) {
+    case 'RETURNED':
+      return 'Returned for correction';
     case 'CONVERTED_TO_ORDER':
       return 'Converted to Order';
     case 'LOST_PRICE':
@@ -209,6 +213,8 @@ interface PromptDialogState {
   defaultValue?: string;
   multiline?: boolean;
   submitLabel?: string;
+  // The submit button stays disabled until something is typed (e.g. remarks that must be given).
+  required?: boolean;
   onSubmit: (value: string) => void;
 }
 
@@ -231,6 +237,7 @@ function PromptDialogModal({ state, onClose }: { state: PromptDialogState; onClo
         </button>
         <button
           className="btn primary"
+          disabled={state.required && !value.trim()}
           onClick={() => {
             onClose();
             state.onSubmit(value);
@@ -281,6 +288,12 @@ export function QuoteDetailPage() {
   const [form, setForm] = useState<SetForm>(emptySetForm());
   const [mode, setMode] = useState<'single' | 'bundle'>('single');
   const [showYarnEditorSingle, setShowYarnEditorSingle] = useState(false);
+  // "New article (same yarn mix)": which existing set the open form was started from (banner only).
+  const [newArticleFromSetNo, setNewArticleFromSetNo] = useState<number | null>(null);
+  // Optional "also save this set as a template" on the form itself, so it isn't a separate
+  // step after saving.
+  const [alsoSaveTemplate, setAlsoSaveTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState('');
   const [templates, setTemplates] = useState<QuoteTemplateSummary[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [templateGroups, setTemplateGroups] = useState<QuoteTemplateGroupSummary[]>([]);
@@ -512,7 +525,7 @@ export function QuoteDetailPage() {
   if (!quote) return error ? <Alert type="error">{error}</Alert> : <p className="muted">Loading...</p>;
 
   const isOwner = quote.createdById === user?.id;
-  const isMerchandiser = user?.role === 'MERCHANDISER' || user?.role === 'ADMIN';
+  const isMerchandiser = user?.role === 'MERCHANDISER' || user?.role === 'SENIOR_MERCHANDISER' || user?.role === 'ADMIN';
   const isSupervisor = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
   // Finance Manager only ever reviews (full cost/margin visibility, same as Supervisor) and
   // can click Lock & Finalize (CVN creation) - never pricing edits. Every view-only section
@@ -530,16 +543,25 @@ export function QuoteDetailPage() {
   const pricingLocked = quote.locked && !isAdmin && !isSupervisor;
   // Supervisor can keep negotiating (yarn/margin overrides, line edits) through APPROVED and
   // SENT - that's the whole point of a negotiation round - right up until the quote is locked.
+  // The owner works on their own quote while it's a draft, or after a reviewer sent it back for
+  // correction (RETURNED) - the quote is in the merchandiser's court in both cases.
+  const ownerCanEdit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && isMerchandiser;
   const canEditLines =
     !pricingLocked &&
-    ((quote.status === 'DRAFT' && isOwner && isMerchandiser) ||
+    (ownerCanEdit ||
       (isSupervisor && ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'].includes(quote.status)));
-  const canSubmit = quote.status === 'DRAFT' && isOwner && (isMerchandiser || isSupervisor) && quote.lines.length > 0;
+  const canSubmit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && (isMerchandiser || isSupervisor) && quote.lines.length > 0;
   const canApproveOrReject = quote.status === 'PENDING_APPROVAL' && isSupervisor;
+  // Sending back for correction (not a final rejection): the Supervisor/Admin, or the Senior
+  // Merchandiser whose team the quote's owner is on - a manager's review before it reaches approval.
+  const canSendBack =
+    quote.status === 'PENDING_APPROVAL' &&
+    (isSupervisor || (user?.role === 'SENIOR_MERCHANDISER' && quote.createdBy?.managerId === user.id));
+  const latestReturn = quote.returns?.[0];
   const canMarkSent = quote.status === 'APPROVED';
   const canLock = (isSupervisor || isFinanceManager) && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
   const canRecordOutcome = quote.status === 'SENT' && (isOwner || isSupervisor);
-  const hasWorkflowActions = canSubmit || canApproveOrReject || canMarkSent || canLock || canRecordOutcome;
+  const hasWorkflowActions = canSubmit || canApproveOrReject || canSendBack || canMarkSent || canLock || canRecordOutcome;
   const canSaveAsTemplate = canEditLines && quote.lines.length > 0;
   const currency = quote.currency;
   const symbol = CURRENCY_SYMBOL[currency] || '';
@@ -547,7 +569,14 @@ export function QuoteDetailPage() {
 
   // --- Set builder form helpers ---
 
+  function resetTemplateOption() {
+    setNewArticleFromSetNo(null);
+    setAlsoSaveTemplate(false);
+    setTemplateName('');
+  }
+
   function startNewSet() {
+    resetTemplateOption();
     setEditingLineId(null);
     setForm(emptySetForm());
     setMode('single');
@@ -559,6 +588,7 @@ export function QuoteDetailPage() {
   }
 
   function startEditSet(line: QuoteLine) {
+    resetTemplateOption();
     setEditingLineId(line.id);
     setForm({
       color: line.color,
@@ -586,6 +616,25 @@ export function QuoteDetailPage() {
     setAiHints(null);
     setAttemptedSubmit(false);
     setShowForm(true);
+  }
+
+  // Starts a brand-new set (its own Article Ref#, target price, quantity and "Save as template")
+  // from an existing one: same product(s), same yarn mix, same sized items - only the things that
+  // identify a different article are left blank. Unlike "+ Add another size" / "Duplicate (same
+  // yarn mix)" below, which add a size or segment to the SAME set (one article, one target price),
+  // this creates a separate set that is priced and templated on its own.
+  function startNewArticleFrom(line: QuoteLine, lineIdx: number) {
+    startEditSet(line);
+    setEditingLineId(null);
+    setNewArticleFromSetNo(lineIdx + 1);
+    setForm((f) => ({
+      ...f,
+      articleRef: '',
+      targetPrice: '',
+      segments: f.segments.map((seg) => ({ ...seg, yarnLocked: true })),
+    }));
+    setSelectedTemplateId('');
+    window.setTimeout(() => document.getElementById('set-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   }
 
   // Builds a SetForm from an AI extraction result, the same way loadTemplate() builds one from
@@ -788,6 +837,7 @@ export function QuoteDetailPage() {
   function doCancelForm() {
     setShowForm(false);
     setEditingLineId(null);
+    resetTemplateOption();
     setAiHints(null);
     setAttemptedSubmit(false);
   }
@@ -940,6 +990,7 @@ export function QuoteDetailPage() {
 
   function formIsValid() {
     if (!form.color || !form.qtySets) return false;
+    if (alsoSaveTemplate && !templateName.trim()) return false;
     for (const seg of form.segments) {
       if (!seg.productId || seg.yarnComponents.length === 0) return false;
       for (const y of seg.yarnComponents) {
@@ -997,12 +1048,15 @@ export function QuoteDetailPage() {
         ? await api.put<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines/${editingLineId}`, payload)
         : await api.post<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines`, payload);
       setWarnings(res.warnings);
+      const templateToSave = alsoSaveTemplate ? templateName.trim() : '';
       setShowForm(false);
       setEditingLineId(null);
       setForm(emptySetForm());
       setAiHints(null);
       setAttemptedSubmit(false);
+      resetTemplateOption();
       load();
+      if (templateToSave) await doSaveLineAsTemplate(res.line.id, templateToSave);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
@@ -1031,6 +1085,24 @@ export function QuoteDetailPage() {
   async function approveQuote() {
     try {
       await api.post(`/quotes/${quote!.id}/approve`);
+      load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+  function sendBackQuote() {
+    setPromptDialog({
+      title: 'Send back for correction',
+      message: `Tell ${quote!.createdBy?.name ?? 'the merchandiser'} what to correct. They can then edit the quote and submit it again:`,
+      multiline: true,
+      required: true,
+      submitLabel: 'Send back',
+      onSubmit: (remarks) => doSendBackQuote(remarks.trim()),
+    });
+  }
+  async function doSendBackQuote(remarks: string) {
+    try {
+      await api.post(`/quotes/${quote!.id}/return`, { remarks });
       load();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -1380,7 +1452,7 @@ export function QuoteDetailPage() {
               </button>
             </div>
           ) : (
-            ((quote.status === 'DRAFT' && isOwner && isMerchandiser) || isSupervisor) && (
+            (ownerCanEdit || isSupervisor) && (
               <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 13 }}>
                 Customer enquiry no.: {quote.customerEnquiryNo || <em>not set</em>}{' '}
                 <button className="btn small" onClick={openEnquiryNoEditor} style={{ marginLeft: 6 }}>
@@ -1389,7 +1461,7 @@ export function QuoteDetailPage() {
               </p>
             )
           )}
-          {!editingEnquiryNo && !((quote.status === 'DRAFT' && isOwner && isMerchandiser) || isSupervisor) && quote.customerEnquiryNo && (
+          {!editingEnquiryNo && !(ownerCanEdit || isSupervisor) && quote.customerEnquiryNo && (
             <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 13 }}>
               Customer enquiry no.: {quote.customerEnquiryNo}
             </p>
@@ -1400,7 +1472,7 @@ export function QuoteDetailPage() {
             <div className="action-group">
               {canSubmit && (
                 <button className="btn primary" onClick={submitQuote}>
-                  Submit for approval
+                  {quote.status === 'RETURNED' ? 'Resubmit for approval' : 'Submit for approval'}
                 </button>
               )}
               {canApproveOrReject && (
@@ -1412,6 +1484,15 @@ export function QuoteDetailPage() {
                     Reject
                   </button>
                 </>
+              )}
+              {canSendBack && (
+                <button
+                  className="btn"
+                  onClick={sendBackQuote}
+                  title="Return this quote to the merchandiser with remarks, so they can correct it and submit again"
+                >
+                  Send back for correction
+                </button>
               )}
               {canMarkSent && (
                 <button className="btn primary" onClick={markSent}>
@@ -1498,6 +1579,46 @@ export function QuoteDetailPage() {
 
       {error && <Alert type="error">{error}</Alert>}
       {importMessage && <Alert type="success">{importMessage}</Alert>}
+      {quote.status === 'RETURNED' && latestReturn && (
+        <Alert type="warning">
+          <strong>Sent back for correction</strong> by {latestReturn.returnedBy.name} on {new Date(latestReturn.returnedAt).toLocaleString()}:
+          <div style={{ margin: '6px 0', whiteSpace: 'pre-wrap' }}>&ldquo;{latestReturn.remarks}&rdquo;</div>
+          {ownerCanEdit
+            ? 'Make the corrections below, then press "Resubmit for approval".'
+            : `Waiting for ${quote.createdBy?.name ?? 'the merchandiser'} to correct it and resubmit.`}
+        </Alert>
+      )}
+      {quote.returns && quote.returns.length > 0 && (
+        <details className="panel" style={{ padding: '10px 16px' }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+            Correction history ({quote.returns.length} time{quote.returns.length === 1 ? '' : 's'} sent back)
+          </summary>
+          <div className="scroll-box" style={{ marginTop: 10 }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Sent back</th>
+                  <th>By</th>
+                  <th>Remarks</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {quote.returns.map((r) => (
+                  <tr key={r.id}>
+                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>{new Date(r.returnedAt).toLocaleString()}</td>
+                    <td>{r.returnedBy.name}</td>
+                    <td style={{ whiteSpace: 'pre-wrap' }}>{r.remarks}</td>
+                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>
+                      {r.resubmittedAt ? `Resubmitted ${new Date(r.resubmittedAt).toLocaleString()}` : 'Waiting for merchandiser'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       {costDrift?.hasChanged && !costDriftDismissed && (
         <Alert type="warning">
           <div>
@@ -1631,7 +1752,7 @@ export function QuoteDetailPage() {
                 (container cost {quote.containerCostTotal.toLocaleString()} {quote.currency})
               </span>
             )}
-            {!editingShipping && ((quote.status === 'DRAFT' && isOwner && isMerchandiser) || isSupervisor) && (
+            {!editingShipping && (ownerCanEdit || isSupervisor) && (
               <button className="btn small" onClick={openShippingEditor} style={{ marginLeft: 6 }}>
                 Edit
               </button>
@@ -2279,6 +2400,13 @@ export function QuoteDetailPage() {
                     <button className="btn small" onClick={() => saveLineAsTemplate(line.id)} title="Save this set's recipe for repeat orders from this customer">
                       Save as template
                     </button>
+                    <button
+                      className="btn small"
+                      onClick={() => startNewArticleFrom(line, lineIdx)}
+                      title="Start another article - its own Article Ref#, target price and template - using this set's product, yarn mix and sizes"
+                    >
+                      New article (same yarn mix)
+                    </button>
                     <button className="btn small" onClick={() => startEditSet(line)}>
                       Edit
                     </button>
@@ -2433,8 +2561,14 @@ export function QuoteDetailPage() {
       )}
 
       {canEditLines && showForm && (
-        <div className="panel">
-          <h3 style={{ marginTop: 0 }}>{editingLineId ? 'Edit set' : 'New set'}</h3>
+        <div className="panel" id="set-form">
+          <h3 style={{ marginTop: 0 }}>{editingLineId ? 'Edit set' : newArticleFromSetNo ? 'New article' : 'New set'}</h3>
+          {newArticleFromSetNo != null && (
+            <Alert type="success">
+              New article started from Set #{newArticleFromSetNo}: its product, yarn mix and sizes are carried over. Enter
+              this article's own Article Ref#, color, quantity and target price below. It is saved as a separate set.
+            </Alert>
+          )}
 
           {aiHints && (
             <Alert type="success">
@@ -2507,6 +2641,27 @@ export function QuoteDetailPage() {
             <div className="field">
               <label>Target price (optional)</label>
               <input type="number" value={form.targetPrice} onChange={(e) => setForm({ ...form, targetPrice: e.target.value })} />
+            </div>
+            <div className="field">
+              <label>Save as template (optional)</label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 400, fontSize: 13, color: 'var(--text)' }}>
+                <input
+                  type="checkbox"
+                  checked={alsoSaveTemplate}
+                  onChange={(e) => {
+                    setAlsoSaveTemplate(e.target.checked);
+                    if (e.target.checked && !templateName.trim()) {
+                      const firstCode = products.find((p) => p.id === form.segments[0]?.productId)?.code;
+                      setTemplateName(form.articleRef.trim() || [firstCode, form.color].filter(Boolean).join(' - '));
+                    }
+                  }}
+                />
+                Also save for repeat orders
+              </label>
+              {alsoSaveTemplate && (
+                <input placeholder="Template name" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
+              )}
+              <FieldError show={attemptedSubmit && alsoSaveTemplate && !templateName.trim()} message="Enter a template name." />
             </div>
           </div>
 

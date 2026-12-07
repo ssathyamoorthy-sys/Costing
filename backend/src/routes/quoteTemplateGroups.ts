@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { MERCHANDISING_ROLES } from '../lib/team';
 
 export const quoteTemplateGroupsRouter = Router();
 quoteTemplateGroupsRouter.use(requireAuth);
@@ -47,7 +48,7 @@ quoteTemplateGroupsRouter.get('/:id', async (req, res) => {
 
 const renameSchema = z.object({ name: z.string().min(1) });
 
-quoteTemplateGroupsRouter.put('/:id', requireRole('MERCHANDISER', 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplateGroupsRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = renameSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
@@ -67,7 +68,7 @@ quoteTemplateGroupsRouter.put('/:id', requireRole('MERCHANDISER', 'SUPERVISOR', 
 // Member templates only exist to serve this group (auto-created by save-as-template-group),
 // so deleting the group also deletes them - otherwise they'd linger as orphaned entries in
 // the per-line "Load from template" dropdown.
-quoteTemplateGroupsRouter.delete('/:id', requireRole('MERCHANDISER', 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplateGroupsRouter.delete('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const group = await prisma.quoteTemplateGroup.findUnique({
     where: { id: Number(req.params.id) },
     include: { members: true },
