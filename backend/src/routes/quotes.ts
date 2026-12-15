@@ -28,6 +28,7 @@ import type { CostingBreakup } from '../costing/engine';
 import Anthropic from '@anthropic-ai/sdk';
 import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataContext } from '../lib/aiExtract';
 import { MERCHANDISING_ROLES, isOnTeamOf, teamMemberIds } from '../lib/team';
+import { figuresAtFixedPrice, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -442,6 +443,187 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
     }
   }
   res.json(rows.sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, PRICING_HISTORY_LIMIT));
+});
+
+// --- "What if we bought the greige?" - read-only what-if on one set that is made in-house.
+// Nothing is saved. The quoted price stays exactly as it is; only the cost changes, so the answer is
+// the margin the same quote would earn if the greige/woven fabric were bought at the price given.
+// The outside route is costed by the same engine as a "Traded - semi-finished" product (see
+// costing/sourcing.ts and costing/greigeScenario.ts). Cost data, so Supervisor/Admin/Finance only.
+const greigeScenarioSchema = z.object({
+  prices: z
+    .array(z.object({ segmentId: z.number().int().positive(), greigePricePerKg: z.number().positive('Enter a price above 0').max(100000, 'That price looks too high') }))
+    .max(20)
+    .default([]),
+});
+
+quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
+  if (!COST_CHECK_ALLOWED_ROLES.includes(req.user!.role)) {
+    return res.status(403).json({ error: 'Cost scenarios are only visible to Supervisor, Admin and Finance Manager' });
+  }
+  const quoteId = Number(req.params.id);
+  const lineId = Number(req.params.lineId);
+  const parsed = greigeScenarioSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  const priceBySegment = new Map(parsed.data.prices.map((p) => [p.segmentId, p.greigePricePerKg]));
+
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { customer: true } });
+  if (!quote) return res.status(404).json({ error: 'Not found' });
+  const line = await prisma.quoteLine.findFirst({
+    where: { id: lineId, quoteId },
+    include: {
+      segments: {
+        orderBy: { sortOrder: 'asc' },
+        include: { product: true, items: { include: { itemType: true, accessoryOverrides: true, packagingCharges: true } } },
+      },
+    },
+  });
+  if (!line) return res.status(404).json({ error: 'Set not found' });
+
+  // The same commercial terms the set is priced with.
+  const marginPct = line.marginPctOverride ?? quote.marginPctOverride ?? quote.customer.marginPct;
+  const commissionPct = quote.commissionPctOverride ?? quote.customer.commissionPct;
+  const wcInterestPct = quote.wcInterestPctOverride ?? quote.customer.wcInterestPct;
+  const lcInterestPct = quote.lcInterestPctOverride ?? quote.customer.lcInterestPct;
+  const currency = quote.currency;
+
+  type Fig = ReturnType<typeof figuresAtFixedPrice>;
+  const zero = () => ({ revenue: 0, cost: 0, commission: 0, margin: 0, incentive: 0 });
+  const totals = { internal: zero(), outside: zero(), kg: 0 };
+  const add = (t: ReturnType<typeof zero>, f: Fig, kg: number) => {
+    t.revenue += f.price * kg;
+    t.cost += f.cost * kg;
+    t.commission += f.commission * kg;
+    t.margin += f.margin * kg;
+    t.incentive += f.incentive * kg;
+  };
+
+  const segmentsOut = [];
+  let anyOutside = false;
+  for (const seg of line.segments) {
+    const product = seg.product;
+    const isYarnDyed = product.colorMethod === 'YARN_DYED';
+    const manufactured = product.sourcingType === 'MANUFACTURED';
+    const segOut: {
+      segmentId: number;
+      productCode: string;
+      productName: string | null;
+      fabricLabel: string;
+      applicable: boolean;
+      reason: string | null;
+      greigePricePerKg: number | null;
+      breakEvenGreigePricePerKg: number | null;
+      items: unknown[];
+    } = {
+      segmentId: seg.id,
+      productCode: product.code,
+      productName: product.name,
+      // A yarn-dyed product's fabric is woven from dyed yarn, so what would be bought is woven fabric.
+      fabricLabel: isYarnDyed ? 'Woven fabric' : 'Greige fabric',
+      applicable: manufactured,
+      reason: manufactured ? null : 'This product is already bought in, so there is no in-house weaving to compare against.',
+      greigePricePerKg: priceBySegment.get(seg.id) ?? null,
+      breakEvenGreigePricePerKg: null,
+      items: [],
+    };
+    if (!manufactured) {
+      segmentsOut.push(segOut);
+      continue;
+    }
+
+    const greigePrice = priceBySegment.get(seg.id);
+    for (const dbItem of seg.items) {
+      if (!dbItem.costInputsJson || !dbItem.costBreakupJson) {
+        segOut.items.push({ itemId: dbItem.id, itemTypeName: dbItem.itemType.name, available: false, reason: 'Priced before cost details were stored - open and re-save the set, then try again.' });
+        continue;
+      }
+      const ri: ResolvedCostInputs = JSON.parse(dbItem.costInputsJson);
+      const stored: CostingBreakup = JSON.parse(dbItem.costBreakupJson);
+      const itemInput: ItemInput = {
+        itemTypeId: dbItem.itemTypeId,
+        lengthCm: dbItem.lengthCm,
+        widthCm: dbItem.widthCm,
+        fabricConsumptionSqm: dbItem.fabricConsumptionSqm,
+        gsm: dbItem.gsm,
+        qtyPerSet: dbItem.qtyPerSet,
+        hsnCodeId: dbItem.hsnCodeId,
+        accessoryOverrides: dbItem.accessoryOverrides.map((a) => ({ accessoryTypeId: a.accessoryTypeId, costPerPiece: a.costPerPiece })),
+        packagingCharges: dbItem.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: p.ratePerPiece })),
+        stitchingCostPerKgOverride: dbItem.stitchingCostPerKgOverride,
+        stitchingCostPerPieceOverride: dbItem.stitchingCostPerPieceOverride,
+        packingCostPerKgOverride: dbItem.packingCostPerKgOverride,
+      };
+      const terms = { marginPct, commissionPct, wcInterestPct, lcInterestPct };
+      const build = (sourcingType: string, resolvedInputs: ResolvedCostInputs) =>
+        buildComputedItemFromResolvedInputs({ itemInput, isYarnDyed, sourcingType, resolvedInputs, ...terms });
+
+      // In-house, costed today with the terms above, against the price that was actually quoted.
+      const internal = await build('MANUFACTURED', ri);
+      const quotedPrice = stored.finalPricePerKgInr;
+      const incentivePct = internal.breakup.totalIncentivePct ?? 0;
+      const internalFig = figuresAtFixedPrice(internal.breakup, quotedPrice, commissionPct, incentivePct);
+
+      // Break-even greige price: cost is a straight line in the price, so two probes pin it down.
+      const probeCost = async (g: number) => (await build('TRADED_SEMI_FINISHED', greigeVariantInputs(ri, g))).breakup.subtotalBeforeMargin;
+      const breakEven = solveBreakEven(100, await probeCost(100), 200, await probeCost(200), internal.breakup.subtotalBeforeMargin);
+      segOut.breakEvenGreigePricePerKg = breakEven;
+
+      let outsideFig: Fig | null = null;
+      let sameMarginPricePerKg: number | null = null;
+      let sameMarginRatePerPiece: number | null = null;
+      if (greigePrice != null) {
+        const o = await build('TRADED_SEMI_FINISHED', greigeVariantInputs(ri, greigePrice));
+        outsideFig = figuresAtFixedPrice(o.breakup, quotedPrice, commissionPct, incentivePct);
+        sameMarginPricePerKg = o.breakup.finalPricePerKgInr; // what it would have to be quoted at to keep the same margin %
+        sameMarginRatePerPiece = o.breakup.ratePerPiece[currency] ?? null;
+        anyOutside = true;
+      }
+
+      const kg = (dbItem.qtyKg ?? internal.qtyKg) * line.qtySets; // whole order, not one set
+      totals.kg += kg;
+      add(totals.internal, internalFig, kg);
+      add(totals.outside, outsideFig ?? internalFig, kg); // a segment with no outside price stays as it is
+
+      segOut.items.push({
+        itemId: dbItem.id,
+        available: true,
+        itemTypeName: dbItem.itemType.name,
+        widthCm: dbItem.widthCm,
+        lengthCm: dbItem.lengthCm,
+        gsm: dbItem.gsm,
+        qtyPerSet: dbItem.qtyPerSet,
+        pieceWeightGrams: internal.pieceWeightGrams,
+        orderKg: kg,
+        quotedRatePerPiece: stored.ratePerPiece?.[currency] ?? null,
+        // true when margin/interest terms have changed since the price was set (the quoted price is still the one used)
+        termsChangedSincePriced: Math.abs(internal.breakup.finalPricePerKgInr - quotedPrice) > 0.01,
+        internal: internalFig,
+        outside: outsideFig,
+        sameMarginPricePerKg,
+        sameMarginRatePerPiece,
+      });
+    }
+    segmentsOut.push(segOut);
+  }
+
+  const pctOf = (m: number, r: number) => (r > 0 ? m / r : 0);
+  const summarise = (t: ReturnType<typeof zero>) => ({
+    ...t,
+    marginPct: pctOf(t.margin, t.revenue),
+    marginInclIncentive: t.margin + t.incentive,
+    marginInclIncentivePct: pctOf(t.margin + t.incentive, t.revenue),
+  });
+  res.json({
+    lineId,
+    color: line.color,
+    articleRef: line.articleRef,
+    currency,
+    qtySets: line.qtySets,
+    terms: { marginPct, commissionPct, wcInterestPct, lcInterestPct },
+    anyOutsidePrice: anyOutside,
+    segments: segmentsOut,
+    totals: totals.kg > 0 ? { orderKg: totals.kg, internal: summarise(totals.internal), outside: summarise(totals.outside) } : null,
+  });
 });
 
 const applyRevisedCostsSchema = z.object({

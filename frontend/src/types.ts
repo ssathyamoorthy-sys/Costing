@@ -572,3 +572,78 @@ export interface Catalogue {
 
 export const sizeLabel2 = (s: DesignSize) => `${s.widthCm} x ${s.lengthCm} cm${s.gsm ? ` / ${s.gsm} GSM` : ''}`;
 export const distinctGsm = (d: Pick<Design, 'sizes'>) => [...new Set(d.sizes.map((s) => s.gsm).filter((g): g is number => !!g))].sort((a, b) => a - b);
+
+// --- "Buy greige outside?" what-if on a quote set (mirrors backend/src/costing/greigeScenario.ts) ---
+export interface GreigeCostLines {
+  fabric: number;
+  weaving: number;
+  otherProcessing: number;
+  transport: number;
+  stitchingPackingAccessories: number;
+  wcInterest: number;
+  freight: number;
+  lcInterest: number;
+}
+// Everything per kg of finished product, INR, at the quoted (fixed) selling price.
+export interface GreigeRouteFigures {
+  lines: GreigeCostLines;
+  cost: number;
+  price: number;
+  commission: number;
+  margin: number;
+  marginPct: number;
+  incentive: number;
+  marginInclIncentive: number;
+  marginInclIncentivePct: number;
+}
+export type GreigeScenarioItem =
+  | { itemId: number; available: false; itemTypeName: string; reason: string }
+  | {
+      itemId: number;
+      available: true;
+      itemTypeName: string;
+      widthCm: number;
+      lengthCm: number;
+      gsm: number;
+      qtyPerSet: number;
+      pieceWeightGrams: number;
+      orderKg: number;
+      quotedRatePerPiece: number | null;
+      termsChangedSincePriced: boolean;
+      internal: GreigeRouteFigures;
+      outside: GreigeRouteFigures | null;
+      sameMarginPricePerKg: number | null;
+      sameMarginRatePerPiece: number | null;
+    };
+export interface GreigeScenarioSegment {
+  segmentId: number;
+  productCode: string;
+  productName: string | null;
+  fabricLabel: string;
+  applicable: boolean;
+  reason: string | null;
+  greigePricePerKg: number | null;
+  breakEvenGreigePricePerKg: number | null;
+  items: GreigeScenarioItem[];
+}
+export interface GreigeTotals {
+  revenue: number;
+  cost: number;
+  commission: number;
+  margin: number;
+  incentive: number;
+  marginPct: number;
+  marginInclIncentive: number;
+  marginInclIncentivePct: number;
+}
+export interface GreigeScenario {
+  lineId: number;
+  color: string;
+  articleRef: string | null;
+  currency: string;
+  qtySets: number;
+  terms: { marginPct: number; commissionPct: number; wcInterestPct: number; lcInterestPct: number };
+  anyOutsidePrice: boolean;
+  segments: GreigeScenarioSegment[];
+  totals: { orderKg: number; internal: GreigeTotals; outside: GreigeTotals } | null;
+}

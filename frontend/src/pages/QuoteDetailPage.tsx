@@ -27,6 +27,7 @@ import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { AiExtractModal } from '../components/AiExtractModal';
 import { DesignPicker } from '../components/DesignPicker';
+import { GreigeScenarioPanel } from '../components/GreigeScenarioPanel';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useRecentItems } from '../hooks/useRecentItems';
@@ -290,6 +291,8 @@ export function QuoteDetailPage() {
   const [form, setForm] = useState<SetForm>(emptySetForm());
   const [mode, setMode] = useState<'single' | 'bundle'>('single');
   const [showYarnEditorSingle, setShowYarnEditorSingle] = useState(false);
+  // Which set has the "buy the greige instead?" what-if panel open (null = none).
+  const [greigeOpenLineId, setGreigeOpenLineId] = useState<number | null>(null);
   // Which segment the "Pick from library" dialog is open for (null = closed).
   const [designPickerSeg, setDesignPickerSeg] = useState<number | null>(null);
   // "New article (same yarn mix)": which existing set the open form was started from (banner only).
@@ -2448,6 +2451,15 @@ export function QuoteDetailPage() {
                 )}
               </div>
               <div className="tag-row">
+                {(isSupervisor || isFinanceManager) && (
+                  <button
+                    className={`btn small ${greigeOpenLineId === line.id ? 'primary' : ''}`}
+                    onClick={() => setGreigeOpenLineId(greigeOpenLineId === line.id ? null : line.id)}
+                    title="Compare making this in-house with buying the greige fabric outside - at the price you quoted"
+                  >
+                    Buy greige?
+                  </button>
+                )}
                 {showDetailsButton && (
                   <button className="btn small" onClick={() => setExpanded((e) => ({ ...e, [line.id]: !e[line.id] }))}>
                     {isExpanded ? 'Hide' : 'Show'} details
@@ -2587,6 +2599,8 @@ export function QuoteDetailPage() {
                 )}
               </div>
             )}
+
+            {greigeOpenLineId === line.id && (isSupervisor || isFinanceManager) && <GreigeScenarioPanel quoteId={quote.id} line={line} onClose={() => setGreigeOpenLineId(null)} />}
 
             {isExpanded && <div style={{ marginTop: 14 }}>{line.segments.map(segmentDetail)}</div>}
           </div>
