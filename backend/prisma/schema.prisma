@@ -425,6 +425,12 @@ model QuoteLineSegment {
   transportLocalPerKgOverride    Float?
   washingCostPerKgOverride       Float?
 
+  // "Buy the greige instead": when set (Rs/kg of fabric), this segment is costed as if the
+  // fabric were bought at this price rather than woven in-house - the same cost chain as a
+  // "Traded - semi-finished" product (costing/sourcing.ts), for this Set only. The yarn recipe
+  // below is kept untouched so clearing this puts the Set back exactly as it was.
+  greigePricePerKg Float?
+
   // Yarn recipe for this segment - pre-filled from the Product's default recipe when the
   // segment is created, then freely editable by the merchandiser for this quote only.
   yarnComponents    QuoteLineSegmentYarn[]

@@ -2,7 +2,8 @@ import { prisma } from '../lib/prisma';
 import { resolveCurrentRate } from '../lib/rates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { computeCosting, type CostingBreakup, type AccessoryInput } from './engine';
-import { applySourcing } from './sourcing';
+import { applySourcing, effectiveSourcingType } from './sourcing';
+import { GREIGE_SLOT } from './greigeScenario';
 
 export interface ItemAccessoryOverrideInput {
   accessoryTypeId: number;
@@ -54,6 +55,9 @@ export interface SetInput {
   // when recomputing an existing set (edits, material overrides), pass the existing line id
   // so per-segment material overrides already on file are picked up
   quoteLineId?: number;
+  // Cost every segment as made in-house even where a "buy the greige" price is on file - the
+  // baseline the greige what-if compares against once a Set has been switched over.
+  ignoreGreige?: boolean;
 }
 
 // Snapshot of the resolved, master-data-sourced inputs an item's breakup was last built
@@ -101,6 +105,8 @@ export interface ComputedItem extends ItemInput {
 export interface ComputedSegment {
   productId: number;
   yarnComponents: SegmentYarnInput[];
+  // Carried so an edit that rebuilds the segment keeps a "buy the greige" decision (see schema.prisma).
+  greigePricePerKg: number | null;
   items: ComputedItem[];
 }
 export interface SetComputationResult {
@@ -274,13 +280,15 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
   const existingSegments = input.quoteLineId
     ? await prisma.quoteLineSegment.findMany({
         where: { quoteLineId: input.quoteLineId },
+        orderBy: { sortOrder: 'asc' },
         include: { materialOverrides: true, product: true },
       })
     : [];
 
   const computedSegments: ComputedSegment[] = [];
 
-  for (const segInput of input.segments) {
+  for (let segIdx = 0; segIdx < input.segments.length; segIdx++) {
+    const segInput = input.segments[segIdx];
     const product = await prisma.product.findUnique({
       where: { id: segInput.productId },
       include: { accessories: { include: { accessoryType: true } } },
@@ -289,7 +297,9 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
 
     // Match this segment to any existing one on file (same product, in order) so a
     // recompute after editing picks up the right material overrides.
-    const matchedExisting = existingSegments.find((s) => s.productId === segInput.productId);
+    // (Same position first, so two segments of one product keep their own overrides.)
+    const sameSlot = existingSegments[segIdx];
+    const matchedExisting = sameSlot?.productId === segInput.productId ? sameSlot : existingSegments.find((s) => s.productId === segInput.productId);
     const overrideByMaterialId = new Map(
       (matchedExisting?.materialOverrides ?? []).map((o) => [o.rawMaterialId, o.overridePricePerKg]),
     );
@@ -300,6 +310,12 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
     const transportLocalPerKg = matchedExisting?.transportLocalPerKgOverride ?? product.transportLocalPerKg;
     const washingCostPerKg = matchedExisting?.washingCostPerKgOverride ?? product.washingCostPerKg;
 
+    // "Buy the greige instead" for this Set's segment: costed as bought semi-finished fabric (see
+    // schema.prisma / sourcing.ts). Only meaningful for an in-house product.
+    const greigePricePerKg = input.ignoreGreige ? null : (matchedExisting?.greigePricePerKg ?? null);
+    const sourcingType = effectiveSourcingType(product.sourcingType, greigePricePerKg);
+    const boughtGreige = sourcingType !== product.sourcingType;
+
     const isYarnDyed = product.colorMethod === 'YARN_DYED';
     // Piece-dyed only: the flat Processing Charge master (by color) - yarn-dyed products
     // dye the yarn itself instead (dyeingCostPerKg per slot, resolved by the caller into
@@ -308,7 +324,7 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
     // Traded-finished goods are bought already processed, so the color's charge never
     // applies to them (applySourcing below zeroes it) - don't make it a prerequisite either.
     let processingChargeRatePerKg = 0;
-    if (!isYarnDyed && product.sourcingType !== 'TRADED_FINISHED') {
+    if (!isYarnDyed && sourcingType !== 'TRADED_FINISHED') {
       const processingCharge = await prisma.processingCharge.findFirst({ where: { color: { equals: input.color } } });
       if (!processingCharge) {
         throw new Error(`No processing charge configured for color "${input.color}". Add it in General Mapping first.`);
@@ -318,12 +334,18 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
     }
 
     const mixingTotal = segInput.yarnComponents.reduce((s, c) => s + c.mixingPct, 0);
-    if (Math.abs(mixingTotal - 100) > 0.5) {
+    if (!boughtGreige && Math.abs(mixingTotal - 100) > 0.5) {
       throw new Error(`${product.code}: yarn mixing % totals ${mixingTotal.toFixed(1)}%, must total 100% (within 0.5%) before this set can be priced.`);
     }
 
     const resolvedYarn: ResolvedYarnComponent[] = [];
-    for (const c of segInput.yarnComponents) {
+    // Bought greige: one purchased line at the quoted price replaces the whole yarn recipe. The
+    // price already includes whatever the mill did to the yarn (dyeing for a yarn-dyed product), so
+    // no dyeing cost rides on top - same as greigeVariantInputs() in the what-if.
+    if (boughtGreige) {
+      resolvedYarn.push({ slot: GREIGE_SLOT, rawMaterialId: 0, mixingPct: 100, pricePerKg: greigePricePerKg!, dyeingCostPerKg: 0 });
+    }
+    for (const c of boughtGreige ? [] : segInput.yarnComponents) {
       const dyeingCostPerKg = c.dyeingCostPerKg ?? 0;
       const override = overrideByMaterialId.get(c.rawMaterialId);
       if (override != null) {
@@ -390,7 +412,7 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
       const effectiveWeavingSizingCostPerKg = overrides.weavingSizingCostPerKg ?? weavingSizingCostPerKg;
       const effectiveRejectionPct = overrides.rejectionPct ?? product.rejectionPct;
 
-      const costingInput = applySourcing(product.sourcingType, {
+      const costingInput = applySourcing(sourcingType, {
         colorMethod: isYarnDyed ? 'YARN_DYED' : 'PIECE_DYED',
         itemClass: isGarment ? 'GARMENT' : 'FLAT',
         weavingWastagePct: product.weavingWastagePct,
@@ -519,7 +541,7 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
       }
     }
 
-    computedSegments.push({ productId: segInput.productId, yarnComponents: segInput.yarnComponents, items: computedItems });
+    computedSegments.push({ productId: segInput.productId, yarnComponents: segInput.yarnComponents, greigePricePerKg, items: computedItems });
   }
 
   const ratePerSet: Record<string, number> = {};

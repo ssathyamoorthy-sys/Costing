@@ -64,3 +64,14 @@ export function applySourcing(sourcingType: string | null | undefined, input: Co
   }
   return out;
 }
+
+/**
+ * The sourcing a Set's segment is actually costed with. A MANUFACTURED product whose segment has a
+ * greige purchase price set ("buy the greige instead", quotes.ts) is costed as TRADED_SEMI_FINISHED:
+ * the bought fabric replaces yarn + weaving, everything after it is unchanged. A product that is
+ * already bought in keeps its own sourcing - there is no weaving left to replace.
+ */
+export function effectiveSourcingType(productSourcing: string | null | undefined, greigePricePerKg: number | null | undefined): string {
+  const base = productSourcing ?? 'MANUFACTURED';
+  return base === 'MANUFACTURED' && greigePricePerKg != null ? 'TRADED_SEMI_FINISHED' : base;
+}

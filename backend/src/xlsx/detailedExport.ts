@@ -118,6 +118,39 @@ export interface ItemSheetResult {
   marginPctCell: string;
   // Set only when ctx.containerFreightPerPiece was provided.
   freightPieceCell?: string;
+  // Sheet-qualified addresses of the cells a companion sheet (the greige comparison) builds on.
+  refs: ItemSheetRefs;
+}
+
+export interface ItemSheetRefs {
+  pieceWeightG: string;
+  qtyKgPerSet: string;
+  // Greige kg that have to exist per kg of finished product (G9: after weaving wastage) - what
+  // would be bought if the fabric were not woven here.
+  g9: string;
+  yarnCost: string; // F: yarn cost / kg finished
+  dyeingCost: string | null; // yarn-dyed only
+  weavingCost: string; // F10
+  firstVelour: string; // F11
+  processing: string; // F14
+  secondVelour: string; // F17
+  transport: string; // F20
+  stitchPackAcc: string; // F21
+  subtotalAfterStitching: string; // F22
+  wcPct: string;
+  wcInterest: string; // F25
+  freight: string; // F26
+  lcPct: string;
+  lcInterest: string; // F28
+  totalCost: string; // F29: subtotal before margin
+  marginPct: string;
+  commissionPct: string;
+  dbkPct: string;
+  rosctlPct: string;
+  finalPriceInr: string;
+  fx: string;
+  rateKg: string;
+  ratePiece: string;
 }
 
 export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): ItemSheetResult {
@@ -562,7 +595,36 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   }
 
   const sheetRef = (addr: string) => `'${ws.name}'!${addr}`;
+  const refs: ItemSheetRefs = {
+    pieceWeightG: sheetRef(pieceWeightCell),
+    qtyKgPerSet: sheetRef(qtyKgPerSetCell),
+    g9: sheetRef(g9Cell),
+    yarnCost: sheetRef(f_yarn),
+    dyeingCost: isYarnDyed && dyeingCostCell ? sheetRef(f_dyeing) : null,
+    weavingCost: sheetRef(f10),
+    firstVelour: sheetRef(f11),
+    processing: sheetRef(f14),
+    secondVelour: sheetRef(f17),
+    transport: sheetRef(f20),
+    stitchPackAcc: sheetRef(f21),
+    subtotalAfterStitching: sheetRef(f22),
+    wcPct: sheetRef(wcCell),
+    wcInterest: sheetRef(f25),
+    freight: sheetRef(f26),
+    lcPct: sheetRef(lcCell),
+    lcInterest: sheetRef(f28),
+    totalCost: sheetRef(f29),
+    marginPct: sheetRef(marginCell),
+    commissionPct: sheetRef(commissionCell),
+    dbkPct: sheetRef(dbkCell),
+    rosctlPct: sheetRef(rosctlCell),
+    finalPriceInr: sheetRef(finalPriceInrCell),
+    fx: sheetRef(fxCell),
+    rateKg: sheetRef(rateKgCell),
+    ratePiece: sheetRef(ratePieceCell),
+  };
   return {
+    refs,
     rateKgCell: sheetRef(rateKgCell),
     ratePieceCell: sheetRef(ratePieceCell),
     gsmCell: sheetRef(gsmCell),

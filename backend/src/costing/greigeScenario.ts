@@ -12,6 +12,8 @@ import type { ResolvedCostInputs } from './computeSet';
 // W.C./LC interest, freight - is exactly as for the in-house route.
 
 export const GREIGE_SLOT = 'Greige fabric';
+// What the "Material" column of a cost sheet shows for the bought line (there is no raw material).
+export const GREIGE_MATERIAL_LABEL = 'Bought greige';
 
 // The in-house inputs with the yarn recipe swapped for one purchased line. `greigePricePerKg` is the
 // delivered price per kg of fabric; it already includes whatever the supplier did to it (for a

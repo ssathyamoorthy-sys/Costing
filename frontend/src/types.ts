@@ -283,6 +283,10 @@ export interface QuoteLineSegment {
   sortOrder?: number;
   yarnComponents: QuoteLineSegmentYarn[];
   items: QuoteLineSegmentItem[];
+  // "Buy the greige instead" decision for this segment (see backend schema). The price is cost data:
+  // only Supervisor/Admin/Finance get it, everyone else just gets greigeBought.
+  greigePricePerKg?: number | null;
+  greigeBought?: boolean;
   materialOverrides?: { id: number; rawMaterialId: number; rawMaterial: RawMaterial; overridePricePerKg: number; reason?: string | null }[];
 }
 
@@ -622,7 +626,10 @@ export interface GreigeScenarioSegment {
   fabricLabel: string;
   applicable: boolean;
   reason: string | null;
+  // The price being compared (typed in, else the one the set is already buying at).
   greigePricePerKg: number | null;
+  // Set only when the segment has already been switched to bought greige (Apply).
+  appliedGreigePricePerKg: number | null;
   breakEvenGreigePricePerKg: number | null;
   items: GreigeScenarioItem[];
 }
@@ -646,4 +653,12 @@ export interface GreigeScenario {
   anyOutsidePrice: boolean;
   segments: GreigeScenarioSegment[];
   totals: { orderKg: number; internal: GreigeTotals; outside: GreigeTotals } | null;
+}
+// Response of applying / reverting the greige decision on a segment.
+export interface GreigeApplyResult {
+  line: QuoteLine;
+  warnings?: string[];
+  ratePerSetBefore: Record<string, number>;
+  ratePerSetAfter: Record<string, number>;
+  currency: string;
 }

@@ -28,7 +28,9 @@ import type { CostingBreakup } from '../costing/engine';
 import Anthropic from '@anthropic-ai/sdk';
 import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataContext } from '../lib/aiExtract';
 import { MERCHANDISING_ROLES, isOnTeamOf, teamMemberIds } from '../lib/team';
-import { figuresAtFixedPrice, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
+import { figuresAtFixedPrice, GREIGE_MATERIAL_LABEL, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
+import { effectiveSourcingType, sourcingOverrides } from '../costing/sourcing';
+import { buildGreigeComparisonWorkbook } from '../xlsx/buildGreigeComparisonWorkbook';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -61,6 +63,11 @@ function sanitizeLineForRole<T extends { segments: { items: { costBreakupJson: s
     ...line,
     segments: line.segments.map((seg) => ({
       ...seg,
+      // The greige purchase price is cost data like the breakup: other roles only learn that this
+      // segment's fabric is bought in, never what it costs.
+      ...('greigePricePerKg' in seg && role !== 'SUPERVISOR' && role !== 'ADMIN' && role !== 'FINANCE_MANAGER'
+        ? { greigePricePerKg: null, greigeBought: (seg as { greigePricePerKg: number | null }).greigePricePerKg != null }
+        : {}),
       items: seg.items.map((item) => ({
         ...item,
         costBreakupJson: sanitizeItemBreakup(item.costBreakupJson, role),
@@ -92,7 +99,7 @@ function pileYarnDescription(seg: { yarnComponents: { slot: string; mixingPct: n
 // without writing anything back. Shared by recomputeLine() below (which persists the result)
 // and the cost-revision-drift check (which only needs to read it, to diff against what's
 // stored).
-async function computeLineLive(quoteLineId: number) {
+async function computeLineLive(quoteLineId: number, opts: { ignoreGreige?: boolean } = {}) {
   const line = await prisma.quoteLine.findUnique({ where: { id: quoteLineId } });
   if (!line) return null;
 
@@ -107,6 +114,7 @@ async function computeLineLive(quoteLineId: number) {
     color: line.color,
     qtySets: line.qtySets,
     quoteLineId,
+    ignoreGreige: opts.ignoreGreige,
     segments: allSegments.map((s) => ({
       productId: s.productId,
       yarnComponents: s.yarnComponents.map((y) => ({ slot: y.slot, rawMaterialId: y.rawMaterialId, mixingPct: y.mixingPct, dyeingCostPerKg: y.dyeingCostPerKg })),
@@ -351,7 +359,7 @@ quotesRouter.get('/:id/cost-check', async (req, res) => {
       const newRi = freshItems[representativeIdx].resolvedInputs;
 
       const product = productById.get(dbSegment.productId);
-      const isTraded = product != null && product.sourcingType !== 'MANUFACTURED';
+      const isTraded = product != null && effectiveSourcingType(product.sourcingType, dbSegment.greigePricePerKg) !== 'MANUFACTURED';
       const components = COST_COMPONENT_KEYS.filter((k) => componentChanged(k, oldRi, newRi)).map((k) => ({
         key: k,
         // A traded product's "yarn" is the bought material - its rate is the purchase price.
@@ -498,9 +506,16 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
     t.incentive += f.incentive * kg;
   };
 
+  // A segment already switched to bought greige has stored inputs that are the BOUGHT variant, so
+  // its in-house baseline is re-costed fresh (today's yarn rates and weaving cost) with the greige
+  // price ignored. Only needed when at least one segment is switched.
+  const anyApplied = line.segments.some((s) => s.greigePricePerKg != null);
+  const baseline = anyApplied ? await computeLineLive(lineId, { ignoreGreige: true }) : null;
+
   const segmentsOut = [];
   let anyOutside = false;
-  for (const seg of line.segments) {
+  for (let segIdx = 0; segIdx < line.segments.length; segIdx++) {
+    const seg = line.segments[segIdx];
     const product = seg.product;
     const isYarnDyed = product.colorMethod === 'YARN_DYED';
     const manufactured = product.sourcingType === 'MANUFACTURED';
@@ -512,6 +527,7 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
       applicable: boolean;
       reason: string | null;
       greigePricePerKg: number | null;
+      appliedGreigePricePerKg: number | null;
       breakEvenGreigePricePerKg: number | null;
       items: unknown[];
     } = {
@@ -522,7 +538,9 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
       fabricLabel: isYarnDyed ? 'Woven fabric' : 'Greige fabric',
       applicable: manufactured,
       reason: manufactured ? null : 'This product is already bought in, so there is no in-house weaving to compare against.',
-      greigePricePerKg: priceBySegment.get(seg.id) ?? null,
+      // The price being compared: the one typed in, else the one this Set is already buying at.
+      greigePricePerKg: priceBySegment.get(seg.id) ?? seg.greigePricePerKg ?? null,
+      appliedGreigePricePerKg: seg.greigePricePerKg,
       breakEvenGreigePricePerKg: null,
       items: [],
     };
@@ -531,14 +549,19 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
       continue;
     }
 
-    const greigePrice = priceBySegment.get(seg.id);
-    for (const dbItem of seg.items) {
+    const greigePrice = priceBySegment.get(seg.id) ?? seg.greigePricePerKg ?? undefined;
+    for (let itemIdx = 0; itemIdx < seg.items.length; itemIdx++) {
+      const dbItem = seg.items[itemIdx];
       if (!dbItem.costInputsJson || !dbItem.costBreakupJson) {
         segOut.items.push({ itemId: dbItem.id, itemTypeName: dbItem.itemType.name, available: false, reason: 'Priced before cost details were stored - open and re-save the set, then try again.' });
         continue;
       }
-      const ri: ResolvedCostInputs = JSON.parse(dbItem.costInputsJson);
       const stored: CostingBreakup = JSON.parse(dbItem.costBreakupJson);
+      // In-house inputs: as stored, unless the segment is switched to bought greige (see above).
+      const ri: ResolvedCostInputs =
+        seg.greigePricePerKg != null && baseline
+          ? baseline.result.segments[segIdx].items[itemIdx].resolvedInputs
+          : JSON.parse(dbItem.costInputsJson);
       const itemInput: ItemInput = {
         itemTypeId: dbItem.itemTypeId,
         lengthCm: dbItem.lengthCm,
@@ -596,7 +619,8 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
         orderKg: kg,
         quotedRatePerPiece: stored.ratePerPiece?.[currency] ?? null,
         // true when margin/interest terms have changed since the price was set (the quoted price is still the one used)
-        termsChangedSincePriced: Math.abs(internal.breakup.finalPricePerKgInr - quotedPrice) > 0.01,
+        termsChangedSincePriced:
+          Math.abs((seg.greigePricePerKg != null && sameMarginPricePerKg != null ? sameMarginPricePerKg : internal.breakup.finalPricePerKgInr) - quotedPrice) > 0.01,
         internal: internalFig,
         outside: outsideFig,
         sameMarginPricePerKg,
@@ -624,6 +648,137 @@ quotesRouter.post('/:id/lines/:lineId/greige-scenario', async (req, res) => {
     segments: segmentsOut,
     totals: totals.kg > 0 ? { orderKg: totals.kg, internal: summarise(totals.internal), outside: summarise(totals.outside) } : null,
   });
+});
+
+// The same comparison as a downloadable Excel workbook: the in-house cost sheet per item (live
+// formulas) plus a comparison sheet next to it, with the purchase price as an input cell. Same
+// audience as the what-if above. ?prices=<segmentId>:<price>,<segmentId>:<price>
+quotesRouter.get('/:id/lines/:lineId/greige-scenario.xlsx', async (req, res) => {
+  if (!COST_CHECK_ALLOWED_ROLES.includes(req.user!.role)) {
+    return res.status(403).json({ error: 'Cost scenarios are only visible to Supervisor, Admin and Finance Manager' });
+  }
+  const quoteId = Number(req.params.id);
+  const lineId = Number(req.params.lineId);
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { quoteNo: true, createdById: true, lines: { select: { id: true } } } });
+  if (!quote) return res.status(404).json({ error: 'Not found' });
+  const visErr = await visibilityError(quote, req.user!);
+  if (visErr) return res.status(visErr.status).json({ error: visErr.error });
+
+  const priceBySegment = new Map<number, number>();
+  for (const part of String(req.query.prices ?? '').split(',').filter(Boolean)) {
+    const [segIdText, priceText] = part.split(':');
+    const segId = Number(segIdText);
+    const price = Number(priceText);
+    if (!Number.isInteger(segId) || segId <= 0 || !Number.isFinite(price) || price <= 0 || price > 100000) {
+      return res.status(400).json({ error: `Bad price "${part}" - expected <segmentId>:<price per kg>` });
+    }
+    priceBySegment.set(segId, price);
+  }
+
+  const built = await buildGreigeComparisonWorkbook(quoteId, lineId, priceBySegment);
+  if (!built) return res.status(404).json({ error: 'Set not found' });
+  if ('error' in built) return res.status(422).json({ error: built.error });
+
+  const setNo = quote.lines.findIndex((l) => l.id === lineId) + 1;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${quote.quoteNo}-Set${setNo}-greige-comparison.xlsx"`);
+  await built.wb.xlsx.write(res);
+  res.end();
+});
+
+// --- Apply the greige decision to the Set (Supervisor/Admin) - or take it back. Stores the purchase
+// price on the segment; the segment is then costed as bought fabric (computeSet.ts) and the Set is
+// re-priced at the SAME margin %, so the quoted price moves with the cost. The yarn recipe is left
+// alone, which is what lets revert put the Set back exactly as it was. To hold the old price instead,
+// use "Match target price" with it afterwards.
+const greigeApplySchema = z.object({
+  greigePricePerKg: z.number().positive('Enter a price above 0').max(100000, 'That price looks too high'),
+});
+
+async function loadSegmentForGreige(segmentId: number) {
+  return prisma.quoteLineSegment.findUnique({
+    where: { id: segmentId },
+    include: { product: true, quoteLine: { include: { quote: true } } },
+  });
+}
+
+quotesRouter.post('/:id/segments/:segmentId/greige', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+  const quoteId = Number(req.params.id);
+  const segmentId = Number(req.params.segmentId);
+  const parsed = greigeApplySchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+
+  const segment = await loadSegmentForGreige(segmentId);
+  if (!segment || segment.quoteLine.quoteId !== quoteId) return res.status(404).json({ error: 'Segment not found' });
+  if (segment.product.sourcingType !== 'MANUFACTURED') {
+    return res.status(422).json({ error: 'This product is already bought in, so there is no in-house weaving to replace.' });
+  }
+  const lockCheck = await assertNotLocked(quoteId, req.user!.role);
+  if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
+
+  const quoteLineId = segment.quoteLineId;
+  const quote = segment.quoteLine.quote;
+  const before = segment.quoteLine.costBreakupJson ? (JSON.parse(segment.quoteLine.costBreakupJson).ratePerSet ?? {}) : {};
+  const previousPrice = segment.greigePricePerKg;
+
+  await snapshotIfNeeded(quoteId, req.user!.userId);
+  await prisma.quoteLineSegment.update({ where: { id: segmentId }, data: { greigePricePerKg: parsed.data.greigePricePerKg } });
+
+  let warnings: string[] | undefined;
+  try {
+    warnings = await recomputeLine(quoteLineId);
+  } catch (err: any) {
+    // Nothing half-applied: put the previous decision back before reporting.
+    await prisma.quoteLineSegment.update({ where: { id: segmentId }, data: { greigePricePerKg: previousPrice } });
+    return res.status(422).json({ error: err.message });
+  }
+
+  await notifyRole(
+    'PURCHASE',
+    'Greige to be bought for a quote',
+    `Quote #${quote.quoteNo}: ${segment.product.code} is now costed as bought fabric at Rs.${parsed.data.greigePricePerKg}/kg instead of being woven in-house.`,
+  );
+
+  const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: quoteLineId }, include: lineFull });
+  const after = updatedLine.costBreakupJson ? (JSON.parse(updatedLine.costBreakupJson).ratePerSet ?? {}) : {};
+  res.json({ line: sanitizeLineForRole(updatedLine, req.user!.role), warnings, ratePerSetBefore: before, ratePerSetAfter: after, currency: quote.currency });
+});
+
+quotesRouter.delete('/:id/segments/:segmentId/greige', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+  const quoteId = Number(req.params.id);
+  const segmentId = Number(req.params.segmentId);
+
+  const segment = await loadSegmentForGreige(segmentId);
+  if (!segment || segment.quoteLine.quoteId !== quoteId) return res.status(404).json({ error: 'Segment not found' });
+  if (segment.greigePricePerKg == null) return res.status(409).json({ error: 'This product is not set to buy greige.' });
+  const lockCheck = await assertNotLocked(quoteId, req.user!.role);
+  if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
+
+  const quoteLineId = segment.quoteLineId;
+  const quote = segment.quoteLine.quote;
+  const before = segment.quoteLine.costBreakupJson ? (JSON.parse(segment.quoteLine.costBreakupJson).ratePerSet ?? {}) : {};
+  const previousPrice = segment.greigePricePerKg;
+
+  await snapshotIfNeeded(quoteId, req.user!.userId);
+  await prisma.quoteLineSegment.update({ where: { id: segmentId }, data: { greigePricePerKg: null } });
+
+  let warnings: string[] | undefined;
+  try {
+    warnings = await recomputeLine(quoteLineId);
+  } catch (err: any) {
+    await prisma.quoteLineSegment.update({ where: { id: segmentId }, data: { greigePricePerKg: previousPrice } });
+    return res.status(422).json({ error: err.message });
+  }
+
+  await notifyRole(
+    'PURCHASE',
+    'Greige purchase withdrawn from a quote',
+    `Quote #${quote.quoteNo}: ${segment.product.code} is costed as woven in-house again (the Rs.${previousPrice}/kg greige purchase no longer applies).`,
+  );
+
+  const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: quoteLineId }, include: lineFull });
+  const after = updatedLine.costBreakupJson ? (JSON.parse(updatedLine.costBreakupJson).ratePerSet ?? {}) : {};
+  res.json({ line: sanitizeLineForRole(updatedLine, req.user!.role), warnings, ratePerSetBefore: before, ratePerSetAfter: after, currency: quote.currency });
 });
 
 const applyRevisedCostsSchema = z.object({
@@ -678,7 +833,7 @@ quotesRouter.post('/:id/apply-revised-costs', requireRole(...MERCHANDISING_ROLES
       if (acceptedKeys && acceptedKeys.size > 0) {
         const product = await prisma.product.findUnique({ where: { id: dbSegment.productId } });
         isYarnDyed = product?.colorMethod === 'YARN_DYED';
-        sourcingType = product?.sourcingType ?? 'MANUFACTURED';
+        sourcingType = effectiveSourcingType(product?.sourcingType, dbSegment.greigePricePerKg);
       }
 
       for (let ii = 0; ii < dbSegment.items.length; ii++) {
@@ -957,7 +1112,17 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
     const { seg, item } = matched;
     affectedLineIds.add(line.id);
 
+    // What this segment is costed as decides which cells the sheet shows as 0 (see
+    // costing/sourcing.ts): those are not edits, so they must not be read back as overrides - a
+    // Set switched to bought greige would otherwise get a 0 weaving override that survives a revert.
+    const sheetSourcing = effectiveSourcingType(seg.product.sourcingType, seg.greigePricePerKg);
+    const zeroed = sourcingOverrides(sheetSourcing) as Record<string, unknown>;
+
     for (const yarnRow of sheet.yarnRows) {
+      if (yarnRow.materialCode === GREIGE_MATERIAL_LABEL) {
+        warnings.push(`Sheet "${sheet.sheetName}": the bought greige price is changed from "Buy greige?" on the quote page, not through Excel - ignored.`);
+        continue;
+      }
       const component = seg.yarnComponents.find((c) => c.rawMaterial.code === yarnRow.materialCode);
       if (!component) {
         warnings.push(`Sheet "${sheet.sheetName}": material "${yarnRow.materialCode}" isn't part of this segment's recipe - ignored.`);
@@ -980,7 +1145,7 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
     if (sheet.lcInterestPct != null) lcValues.add(round6(sheet.lcInterestPct));
     if (sheet.freightExportPerKg != null) freightValues.add(round6(sheet.freightExportPerKg));
 
-    if (sheet.processingChargeRatePerKg != null) {
+    if (sheet.processingChargeRatePerKg != null && !('processingChargeRatePerKg' in zeroed)) {
       if (!processingChargeValues.has(line.id)) processingChargeValues.set(line.id, new Set());
       processingChargeValues.get(line.id)!.add(round6(sheet.processingChargeRatePerKg));
     }
@@ -992,18 +1157,18 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
         segmentProcessValues.set(seg.id, { weaving: new Set(), firstVelour: new Set(), secondVelour: new Set(), transport: new Set() });
       }
       const bucket = segmentProcessValues.get(seg.id)!;
-      if (sheet.weavingSizingCostPerKg != null) bucket.weaving.add(round6(sheet.weavingSizingCostPerKg));
-      if (sheet.firstVelourCharges != null) bucket.firstVelour.add(round6(sheet.firstVelourCharges));
-      if (sheet.secondVelourCharges != null) bucket.secondVelour.add(round6(sheet.secondVelourCharges));
+      if (sheet.weavingSizingCostPerKg != null && !('weavingSizingCostPerKg' in zeroed)) bucket.weaving.add(round6(sheet.weavingSizingCostPerKg));
+      if (sheet.firstVelourCharges != null && !('firstVelourCharges' in zeroed)) bucket.firstVelour.add(round6(sheet.firstVelourCharges));
+      if (sheet.secondVelourCharges != null && !('secondVelourCharges' in zeroed)) bucket.secondVelour.add(round6(sheet.secondVelourCharges));
       if (sheet.transportLocalPerKg != null) bucket.transport.add(round6(sheet.transportLocalPerKg));
     }
 
     const itemChange: ItemProcessUpdate = {};
-    if (sheet.stitchingCostPerKg != null) {
+    if (sheet.stitchingCostPerKg != null && !('stitchingCostPerKg' in zeroed)) {
       const current = item.stitchingCostPerKgOverride ?? item.itemType.stitchingCostPerKg;
       if (Math.abs(current - sheet.stitchingCostPerKg) > 0.0001) itemChange.stitchingCostPerKgOverride = sheet.stitchingCostPerKg;
     }
-    if (sheet.packingCostPerKg != null) {
+    if (sheet.packingCostPerKg != null && !('packingCostPerKg' in zeroed)) {
       const current = item.packingCostPerKgOverride ?? item.itemType.packingCostPerKg;
       if (Math.abs(current - sheet.packingCostPerKg) > 0.0001) itemChange.packingCostPerKgOverride = sheet.packingCostPerKg;
     }
@@ -1305,6 +1470,7 @@ quotesRouter.post('/:id/duplicate', requireRole(...MERCHANDISING_ROLES, 'SUPERVI
               secondVelourChargesOverride: seg.secondVelourChargesOverride,
               transportLocalPerKgOverride: seg.transportLocalPerKgOverride,
               washingCostPerKgOverride: seg.washingCostPerKgOverride,
+              greigePricePerKg: seg.greigePricePerKg,
               yarnComponents: {
                 create: seg.yarnComponents.map((y) => ({
                   slot: y.slot,
@@ -1511,6 +1677,7 @@ function buildSegmentsCreateInput(segments: Awaited<ReturnType<typeof computeSet
   return segments.map((seg, i) => ({
     productId: seg.productId,
     sortOrder: i,
+    greigePricePerKg: seg.greigePricePerKg ?? undefined,
     yarnComponents: { create: seg.yarnComponents },
     items: {
       create: seg.items.map((item) => ({

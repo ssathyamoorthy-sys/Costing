@@ -119,6 +119,11 @@ const SKIPPED_BREAKUP_ROWS: Partial<Record<SourcingType, (keyof CostingBreakup)[
   TRADED_SEMI_FINISHED: ['weavingSizingCostPerKg'],
   TRADED_FINISHED: ['weavingSizingCostPerKg', 'firstVelourChargesPerKg', 'processingChargesPerKg', 'secondVelourChargesPerKg', 'stitchingPackingPerKg'],
 };
+// What a segment is costed as: a product that is made in-house but has been switched to "buy the
+// greige" is costed like bought semi-finished fabric (see backend costing/sourcing.ts).
+function segmentSourcing(seg: { product?: { sourcingType?: SourcingType }; greigePricePerKg?: number | null; greigeBought?: boolean }): SourcingType | undefined {
+  return seg.greigePricePerKg != null || seg.greigeBought ? 'TRADED_SEMI_FINISHED' : seg.product?.sourcingType;
+}
 function breakupRowsFor(sourcingType: SourcingType | undefined) {
   if (!sourcingType || sourcingType === 'MANUFACTURED') return breakupRows;
   const skipped = SKIPPED_BREAKUP_ROWS[sourcingType] ?? [];
@@ -2301,7 +2306,7 @@ export function QuoteDetailPage() {
                           </div>
                           <div className="stat-tile">
                             <div className="stat-label">
-                              {seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Purchased material / kg' : 'Total BOM (yarn cost/kg)'}
+                              {segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Purchased material / kg' : 'Total BOM (yarn cost/kg)'}
                             </div>
                             <div className="stat-value">₹{b.yarnCostPerKg.toFixed(2)}</div>
                           </div>
@@ -2325,7 +2330,7 @@ export function QuoteDetailPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {breakupRowsFor(seg.product?.sourcingType).map((r) => (
+                          {breakupRowsFor(segmentSourcing(seg)).map((r) => (
                             <tr key={r.key}>
                               <td>{r.label}</td>
                               <td className="mono">₹{Number(b[r.key]).toFixed(4)}</td>
@@ -2347,21 +2352,31 @@ export function QuoteDetailPage() {
 
                   <div style={{ marginTop: 10 }}>
                     <h4 style={{ margin: '0 0 8px' }}>
-                      {seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Purchased material (price used)' : 'Yarn recipe (raw material price used)'}
+                      {segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Purchased material (price used)' : 'Yarn recipe (raw material price used)'}
                     </h4>
                     <table>
                       <thead>
                         <tr>
                           <th>Slot</th>
                           <th>Material</th>
-                          <th className="right">{seg.product && seg.product.sourcingType !== 'MANUFACTURED' ? 'Share %' : 'Mixing %'}</th>
+                          <th className="right">{segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Share %' : 'Mixing %'}</th>
                           <th className="right">Current Price (₹/kg)</th>
                           <th className="right">Override</th>
                           <th></th>
                         </tr>
                       </thead>
                       <tbody>
-                        {seg.yarnComponents.map((c) => {
+                        {(seg.greigePricePerKg != null || seg.greigeBought) && (
+                          <tr>
+                            <td>Greige fabric</td>
+                            <td>Bought greige (the yarn recipe is kept, not used)</td>
+                            <td className="right mono">100</td>
+                            <td className="right mono">{seg.greigePricePerKg != null ? `₹${seg.greigePricePerKg}` : '-'}</td>
+                            <td className="right mono">-</td>
+                            <td></td>
+                          </tr>
+                        )}
+                        {!(seg.greigePricePerKg != null || seg.greigeBought) && seg.yarnComponents.map((c) => {
                           const ov = seg.materialOverrides?.find((o) => o.rawMaterialId === c.rawMaterialId);
                           const masterRate = rawMaterials.find((m) => m.id === c.rawMaterialId)?.currentRate?.pricePerKg ?? null;
                           const effectivePrice = ov?.overridePricePerKg ?? masterRate;
@@ -2451,6 +2466,12 @@ export function QuoteDetailPage() {
                 )}
               </div>
               <div className="tag-row">
+                {line.segments.some((sg) => sg.greigePricePerKg != null || sg.greigeBought) && (
+                  <span className="tag" style={{ background: 'var(--warning-bg)' }} title="This set is costed as bought fabric, not woven in-house">
+                    Greige bought
+                    {(isSupervisor || isFinanceManager) && line.segments.find((sg) => sg.greigePricePerKg != null) ? ` @ ₹${line.segments.find((sg) => sg.greigePricePerKg != null)!.greigePricePerKg}/kg` : ''}
+                  </span>
+                )}
                 {(isSupervisor || isFinanceManager) && (
                   <button
                     className={`btn small ${greigeOpenLineId === line.id ? 'primary' : ''}`}
@@ -2600,7 +2621,9 @@ export function QuoteDetailPage() {
               </div>
             )}
 
-            {greigeOpenLineId === line.id && (isSupervisor || isFinanceManager) && <GreigeScenarioPanel quoteId={quote.id} line={line} onClose={() => setGreigeOpenLineId(null)} />}
+            {greigeOpenLineId === line.id && (isSupervisor || isFinanceManager) && (
+              <GreigeScenarioPanel quoteId={quote.id} quoteNo={quote.quoteNo} line={line} canApply={isSupervisor && !pricingLocked} onClose={() => setGreigeOpenLineId(null)} onChanged={load} />
+            )}
 
             {isExpanded && <div style={{ marginTop: 14 }}>{line.segments.map(segmentDetail)}</div>}
           </div>
@@ -2787,6 +2810,14 @@ export function QuoteDetailPage() {
                 <div style={{ marginTop: 10 }}>
                   <div className="toolbar">
                     <strong style={{ fontSize: 13 }}>{productSourcing(seg.productId) === 'MANUFACTURED' ? 'Yarn recipe' : 'Purchased material'}</strong>
+                    {(() => {
+                      const saved = editingLineId ? quote?.lines.find((l) => l.id === editingLineId)?.segments[segIdx] : undefined;
+                      return saved && (saved.greigePricePerKg != null || saved.greigeBought) ? (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          This product is costed as bought greige - the recipe is kept but not used until it is switched back (Buy greige? on the set).
+                        </span>
+                      ) : null;
+                    })()}
                     <div className="tag-row">
                       <button className="btn small" onClick={() => addYarnRow(segIdx)}>
                         + Add slot

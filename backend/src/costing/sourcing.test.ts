@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeCosting, type CostingInput } from './engine';
-import { applySourcing } from './sourcing';
+import { applySourcing, effectiveSourcingType } from './sourcing';
 
 // Every manufacturing stage deliberately non-zero, so a test passing proves the sourcing type
 // switched the stage off rather than the fixture just happening to leave it at zero.
@@ -100,5 +100,20 @@ describe('applySourcing', () => {
       const expectedBom = 1 / ((1 - 0.02) * (1 - 0.08) * (1 - 0.015) * (1 - 0.03));
       expect(result.bomMultiplier).toBeCloseTo(expectedBom, 12);
     });
+  });
+});
+
+describe('effectiveSourcingType', () => {
+  it('costs an in-house product as bought semi-finished fabric once a greige price is set', () => {
+    expect(effectiveSourcingType('MANUFACTURED', 359)).toBe('TRADED_SEMI_FINISHED');
+    expect(effectiveSourcingType(undefined, 359)).toBe('TRADED_SEMI_FINISHED');
+  });
+  it('leaves an in-house product alone when no greige price is set', () => {
+    expect(effectiveSourcingType('MANUFACTURED', null)).toBe('MANUFACTURED');
+    expect(effectiveSourcingType('MANUFACTURED', undefined)).toBe('MANUFACTURED');
+  });
+  it('never changes a product that is already bought in', () => {
+    expect(effectiveSourcingType('TRADED_SEMI_FINISHED', 359)).toBe('TRADED_SEMI_FINISHED');
+    expect(effectiveSourcingType('TRADED_FINISHED', 359)).toBe('TRADED_FINISHED');
   });
 });
