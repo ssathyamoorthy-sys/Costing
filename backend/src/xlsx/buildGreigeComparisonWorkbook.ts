@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { FILL_HEAD, finishSheet, ruled, shaded, styleTable, TITLE_FONT } from './style';
 import { writeItemSheet, sanitizeSheetName, type ItemSheetContext, type ItemSheetRefs } from './detailedExport';
 import { buildItemSheetContext, buildYarnRows, loadWorkbookInputs, processingChargeFor } from './buildDetailedQuoteWorkbook';
 
@@ -18,12 +19,7 @@ import { buildItemSheetContext, buildYarnRows, loadWorkbookInputs, processingCha
 // interest are grossed up on the new subtotal; the freight and the selling price are as before.
 
 const FONT_BOLD = { bold: true };
-// One page wide when printed, whatever the column widths.
-const fitToWidth = (ws: ExcelJS.Worksheet) => {
-  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
-};
 const FILL_INPUT: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF2CC' } };
-const FILL_HEAD: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
 const FILL_KEY: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2EFDA' } };
 const INPUT_FONT = { color: { argb: 'FF0000FF' } }; // blue = a value you can change
 const MONEY = '#,##0.00';
@@ -57,12 +53,11 @@ function writeComparisonSheet(
 ) {
   const { ctx, refs, priceCell, fabricLabel } = args;
   const ref = refs;
-  fitToWidth(ws);
-  ws.getColumn(1).width = 58;
+  ws.getColumn(1).width = 62;
   ws.getColumn(2).width = 18;
   ws.getColumn(3).width = 18;
   ws.getColumn(4).width = 20;
-  ws.getColumn(5).width = 60;
+  ws.getColumn(5).width = 66;
 
   const put = (addr: string, value: ExcelJS.CellValue, fmt?: string) => {
     const c = ws.getCell(addr);
@@ -96,7 +91,7 @@ function writeComparisonSheet(
   };
 
   ws.mergeCells('A1:E1');
-  put('A1', `Greige decision - Set #${ctx.setNo} - ${ctx.segmentLabel} - ${ctx.itemTypeName}`).font = { bold: true, size: 13 };
+  put('A1', `Greige decision - Set #${ctx.setNo} - ${ctx.segmentLabel} - ${ctx.itemTypeName}`).font = TITLE_FONT;
   put('A2', `Quote ${ctx.quoteNo}${ctx.customerEnquiryNo ? ` | Enquiry ${ctx.customerEnquiryNo}` : ''} | ${ctx.customerName} | ${ctx.color} | ${ctx.currency}`);
   put('A3', 'The selling price is held at the quoted figure - only the cost changes. Amounts are INR per kg of FINISHED product unless stated.');
 
@@ -206,11 +201,23 @@ function writeComparisonSheet(
   put('C54', f('B9*$B$12'), '#,##0');
   put('D54', f('C54-B54'), '#,##0');
 
-  // Notes in column E sit next to right-aligned numbers: give them a little air.
-  for (let r = 5; r <= 60; r++) {
-    const c = ws.getCell(`E${r}`);
-    if (typeof c.value === 'string') c.alignment = { horizontal: 'left', indent: 1 };
+  // Notes in column E sit next to right-aligned numbers: give them a little air. The verdict is a sentence,
+  // so it runs across the columns beside it.
+  ws.mergeCells('B40:E40');
+  for (let r = 5; r <= 54; r++) {
+    const label = ws.getCell(r, 1);
+    if (!label.value) continue;
+    label.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    if (label.font?.italic) {
+      shaded(ws, r, 5);
+      continue;
+    }
+    ruled(ws, r, r, 5);
+    for (let c = 2; c <= 4; c++) ws.getCell(r, c).alignment = { vertical: 'middle', horizontal: r === 40 ? 'left' : 'right', indent: 1 };
+    if (r !== 40) ws.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true };
   }
+
+  finishSheet(ws, { landscape: true });
 
   return {
     breakEven: 'B38',
@@ -308,7 +315,6 @@ export async function buildGreigeComparisonWorkbook(
 
   // ---- first sheet -------------------------------------------------------------------------
   const ws = first;
-  fitToWidth(ws);
   ws.getColumn(1).width = 12;
   ws.getColumn(2).width = 40;
   ws.getColumn(3).width = 24;
@@ -318,7 +324,7 @@ export async function buildGreigeComparisonWorkbook(
 
   ws.mergeCells('A1:H1');
   ws.getCell('A1').value = `Make or buy the greige? - Quote ${quote.quoteNo} - Set #${lineIdx + 1} (${line.color})${line.articleRef ? ` - ${line.articleRef}` : ''}`;
-  ws.getCell('A1').font = { bold: true, size: 14 };
+  ws.getCell('A1').font = TITLE_FONT;
   ws.getCell('A2').value = `${quote.customer.name}${quote.customerEnquiryNo ? ` | Enquiry ${quote.customerEnquiryNo}` : ''} | ${quote.currency} | ${line.qtySets.toLocaleString('en-IN')} sets`;
   ws.getCell('A3').value =
     'Compares weaving the fabric here with buying it. The selling price is held at the quoted figure, so the answer is the margin you would earn. Change a yellow cell and everything recalculates.';
@@ -349,6 +355,8 @@ export async function buildGreigeComparisonWorkbook(
     }
   }
 
+  styleTable(ws, { headerRow: 6, lastRow: SEG_ROW0 + segments.length - 1, lastCol: 5 });
+
   let r = SEG_ROW0 + segments.length + 1;
   ws.getCell(r, 1).value = '2. RESULT BY ITEM  (selling price held; margin = price - cost - commission)';
   ws.getCell(r, 1).font = { bold: true, italic: true };
@@ -357,9 +365,6 @@ export async function buildGreigeComparisonWorkbook(
   headers.forEach((h, i) => {
     const c = ws.getCell(r, i + 1);
     c.value = h;
-    c.font = FONT_BOLD;
-    c.fill = FILL_HEAD;
-    c.alignment = { wrapText: true, vertical: 'top' };
   });
   r++;
   const firstDataRow = r;
@@ -403,8 +408,8 @@ export async function buildGreigeComparisonWorkbook(
   ws.getCell(r, 9).value = { formula: `IF(${revenue}>0,M${r}/${revenue},0)` } as ExcelJS.CellFormulaValue;
   ws.getCell(r, 8).numFmt = PCT;
   ws.getCell(r, 9).numFmt = PCT;
-  for (let c = 1; c <= 13; c++) ws.getCell(r, c).font = FONT_BOLD;
   const totalRow = r;
+  styleTable(ws, { headerRow: firstDataRow - 1, lastRow: totalRow, lastCol: 13, totalsRow: totalRow, center: [1] });
   r += 2;
   ws.getCell(r, 1).value = 'Change in order margin if you buy (Rs):';
   ws.getCell(r, 1).font = FONT_BOLD;
@@ -426,7 +431,12 @@ export async function buildGreigeComparisonWorkbook(
   notes.forEach((n, i) => {
     const c = ws.getCell(r + 1 + i, 1);
     c.value = `${i + 1}. ${n}`;
+    ws.mergeCells(r + 1 + i, 1, r + 1 + i, 13);
+    c.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+    ws.getRow(r + 1 + i).height = n.length > 210 ? 30 : 15; // a merged cell never grows by itself
   });
+
+  finishSheet(ws, { landscape: true });
 
   return { wb };
 }

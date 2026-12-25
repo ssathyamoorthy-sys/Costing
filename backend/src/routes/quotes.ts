@@ -19,11 +19,11 @@ import {
   type ItemInput,
   type ResolvedCostInputs,
 } from '../costing/computeSet';
-import { computeFreightAllocation } from '../costing/freightAllocation';
 import { resolveCurrentRate } from '../lib/rates';
 import { notifyRole, notifyUser } from '../lib/notify';
 import { generateQuotePdf } from '../pdf/quotePdf';
-import { buildWorkbook, dumpWorkbookAsText } from '../xlsx/helpers';
+import { dumpWorkbookAsText } from '../xlsx/helpers';
+import { buildPriceListWorkbook } from '../xlsx/buildPriceListWorkbook';
 import { buildDetailedQuoteWorkbook } from '../xlsx/buildDetailedQuoteWorkbook';
 import { parseCostSheetWorkbook } from '../xlsx/importCostSheet';
 import type { CostingBreakup } from '../costing/engine';
@@ -118,18 +118,6 @@ function sanitizeLinesForRole<T extends { segments: { items: { costBreakupJson: 
   role: string,
 ): T[] {
   return lines.map((l) => sanitizeLineForRole(l, role));
-}
-
-// The Pile slot carries the towel's loop/terry yarn - shown by its master description (e.g.
-// "16s Ring Spun Combed") on customer-facing downloads, falling back to the code if no
-// description is set in Raw Material Master. A yarn-dyed product can split "Pile" across
-// several rows with different dyeing costs/shades (see dyeVariant on ProductYarnComponent) -
-// pick the one with the highest mixing % as the representative one for this summary line.
-function pileYarnDescription(seg: { yarnComponents: { slot: string; mixingPct: number; rawMaterial: { code: string; description: string | null } }[] }) {
-  const pileRows = seg.yarnComponents.filter((c) => c.slot.trim().toLowerCase() === 'pile');
-  if (pileRows.length === 0) return '';
-  const pile = pileRows.reduce((a, b) => (b.mixingPct > a.mixingPct ? b : a));
-  return pile.rawMaterial.description || pile.rawMaterial.code;
 }
 
 // Fetches a quote line's segments/items and recomputes them off CURRENT rates/overrides -
@@ -990,75 +978,7 @@ quotesRouter.get('/:id/xlsx', async (req, res) => {
   const visErr = await visibilityError(quote, req.user!);
   if (visErr) return res.status(visErr.status).json({ error: visErr.error });
 
-  const currency = quote.currency;
-  const freight = computeFreightAllocation({
-    incoterm: quote.incoterm,
-    containerCostTotal: quote.containerCostTotal,
-    freightTerms: quote.freightTerms,
-    lines: quote.lines,
-  });
-  const columns = [
-    { header: 'Set #', key: 'setNo', width: 8 },
-    { header: 'Item', key: 'item', width: 16 },
-    { header: 'Quality', key: 'quality', width: 20 },
-    { header: 'Pile Yarn', key: 'pileYarn', width: 24 },
-    { header: 'Width (cm)', key: 'width', width: 12 },
-    { header: 'Length (cm)', key: 'length', width: 12 },
-    { header: 'GSM', key: 'gsm', width: 8 },
-    { header: 'Color', key: 'color', width: 14 },
-    { header: 'Article Ref#', key: 'articleRef', width: 16 },
-    { header: 'Qty/Set', key: 'qtyPerSet', width: 10 },
-    { header: `Rate/Pc (${currency})`, key: 'ratePc', width: 14, numFmt: '#,##0.0000' },
-    ...(freight.applies ? [{ header: `Freight/Pc (${currency})`, key: 'freightPc', width: 14, numFmt: '#,##0.0000' }] : []),
-  ];
-
-  const rows: Record<string, unknown>[] = [];
-  quote.lines.forEach((line, li) => {
-    // "Single" means truly one simple piece per set (1 segment, 1 item, 1 pc/set) - a single
-    // item type with qtyPerSet > 1 (e.g. a 4-pack sold as one set) is still a bundle-style
-    // quantity structure and must keep its own Qty/Set column, not collapse into "N pcs".
-    const isSingle = line.segments.length === 1 && line.segments[0].items.length === 1 && line.segments[0].items[0].qtyPerSet === 1;
-    for (const seg of line.segments) {
-      for (const item of seg.items) {
-        const breakup: CostingBreakup | null = item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
-        rows.push({
-          setNo: li + 1,
-          item: item.itemType.name,
-          quality: seg.product.name || seg.product.code,
-          pileYarn: pileYarnDescription(seg),
-          // A garment (bathrobe) has no width or length to print.
-          width: item.fabricConsumptionSqm ? '' : item.widthCm,
-          length: item.fabricConsumptionSqm ? '' : item.lengthCm,
-          gsm: item.gsm,
-          color: line.color,
-          articleRef: line.articleRef || '',
-          qtyPerSet: isSingle ? `${line.qtySets} pcs` : item.qtyPerSet,
-          ratePc: breakup?.ratePerPiece?.[currency] ?? '',
-          ...(freight.applies ? { freightPc: freight.perPiece(item.pieceWeightGrams) } : {}),
-        });
-      }
-    }
-    // A single-item set's own row above already is the "combined" rate - no need for a
-    // second summary row repeating the same number.
-    if (!isSingle) {
-      const setRollup: { ratePerSet: Record<string, number> } | null = line.costBreakupJson ? JSON.parse(line.costBreakupJson) : null;
-      rows.push({
-        item: `Combined rate / set (Set #${li + 1})`,
-        ratePc: setRollup?.ratePerSet?.[currency] ?? '',
-        qtyPerSet: `${line.qtySets} sets ordered`,
-      });
-    }
-    rows.push({});
-  });
-
-  const wb = buildWorkbook([{ name: 'Price List', columns, rows }]);
-  const ws = wb.getWorksheet('Price List')!;
-  const titleParts = [`Quote ${quote.quoteNo}`, quote.customer.name, quote.createdAt.toDateString()];
-  if (quote.customerEnquiryNo) titleParts.splice(1, 0, `Enquiry No ${quote.customerEnquiryNo}`);
-  ws.spliceRows(1, 0, [titleParts.join(' - ')]);
-  ws.spliceRows(2, 0, []);
-  ws.getRow(1).font = { bold: true, size: 13 };
-
+  const wb = buildPriceListWorkbook(quote);
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${quote.quoteNo}.xlsx"`);
   await wb.xlsx.write(res);

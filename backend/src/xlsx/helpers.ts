@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { freezeBelow, finishSheet, styleTable } from './style';
 
 export interface ColumnDef {
   header: string;
@@ -7,13 +8,20 @@ export interface ColumnDef {
   numFmt?: string;
 }
 
+const MAX_WIDTH = 48;
+
+/** One plain table per sheet. The heading row stays row 1: these files are filled in and imported again. */
 export function buildWorkbook(sheets: { name: string; columns: ColumnDef[]; rows: Record<string, unknown>[] }[]): ExcelJS.Workbook {
   const wb = new ExcelJS.Workbook();
   for (const sheet of sheets) {
     const ws = wb.addWorksheet(sheet.name);
-    ws.columns = sheet.columns.map((c) => ({ header: c.header, key: c.key, width: c.width ?? 18, style: c.numFmt ? { numFmt: c.numFmt } : undefined }));
-    ws.getRow(1).font = { bold: true };
+    // Wide enough for the heading and the longest entry; past MAX_WIDTH the entry wraps instead.
+    const widthFor = (c: ColumnDef) => Math.max(c.width ?? 10, c.header.length + 3, ...sheet.rows.map((r) => Math.min(String(r[c.key] ?? '').length + 2, MAX_WIDTH)));
+    ws.columns = sheet.columns.map((c) => ({ header: c.header, key: c.key, width: widthFor(c), style: c.numFmt ? { numFmt: c.numFmt } : undefined }));
     for (const row of sheet.rows) ws.addRow(row);
+    styleTable(ws, { headerRow: 1, lastRow: sheet.rows.length + 1, lastCol: sheet.columns.length });
+    freezeBelow(ws, 1);
+    finishSheet(ws, { landscape: true, repeatRow: 1 });
   }
   return wb;
 }

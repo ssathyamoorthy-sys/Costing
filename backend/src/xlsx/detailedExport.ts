@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { finishSheet, ruled, shaded, styleFact, TITLE_FONT } from './style';
 
 export interface ItemSheetYarnRow {
   slot: string;
@@ -97,7 +98,6 @@ export interface ItemSheetContext {
 }
 
 const LABEL_FONT = { bold: true };
-const TITLE_FONT = { bold: true, size: 13 };
 const SECTION_FONT = { bold: true, italic: true };
 
 /**
@@ -157,13 +157,8 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   const isYarnDyed = ctx.colorMethod === 'YARN_DYED';
   const isGarment = ctx.itemClass === 'GARMENT';
 
-  ws.getColumn(1).width = 34;
-  ws.getColumn(2).width = 14;
-  ws.getColumn(3).width = 14;
-  ws.getColumn(4).width = 14;
-  ws.getColumn(5).width = 20;
-  ws.getColumn(6).width = 16;
-  ws.getColumn(7).width = 22;
+  const lastCol = isYarnDyed ? 8 : 5; // the yarn table is the widest thing on the sheet
+  [44, 24, 14, 26, 21, 16, 27, 18].slice(0, lastCol).forEach((width, i) => (ws.getColumn(i + 1).width = width));
 
   let r = 1;
   const put = (row: number, col: number, value: ExcelJS.CellValue) => {
@@ -209,6 +204,7 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   put(r, 2, isYarnDyed ? 'Yarn dyed' : 'Piece dyed');
   put(r, 3, 'Item class');
   put(r, 4, isGarment ? 'Garment (fabric consumption)' : 'Flat (L x W)');
+  const factsLastRow = r;
   r += 2;
 
   // --- Size & weight ---
@@ -243,6 +239,8 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   r++;
   put(r, 1, 'Qty (Kg) / Set');
   const qtyKgPerSetCell = put(r, 2, { formula: `${pieceWeightCell}*${qtyPerSetCell}/1000` } as any);
+  ws.getCell(pieceWeightCell).numFmt = '#,##0.00';
+  ws.getCell(qtyKgPerSetCell).numFmt = '#,##0.000';
   r += 2;
 
   // --- Process parameters (waste/loss chain inputs) ---
@@ -390,6 +388,7 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
     ws.getCell(r, 7).font = LABEL_FONT;
     r++;
   }
+  const yarnTable = { headerRow: yarnFirstRow - 1, lastRow: r - 1 };
   r += 1;
 
   // --- Remaining process-cost inputs ---
@@ -453,6 +452,7 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   r += 2;
 
   // --- Cost stack ---
+  ws.getRow(r - 1).addPageBreak(); // printed: inputs on the first page, the build-up from here on the second
   put(r, 1, 'COST STACK (per Kg, INR)');
   ws.getCell(r, 1).font = SECTION_FONT;
   r++;
@@ -594,6 +594,8 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
     freightPieceCell = putMoney(r, 2, ctx.containerFreightPerPiece);
   }
 
+  lineUp(ws, { factsLastRow, yarnTable, lastCol });
+
   const sheetRef = (addr: string) => `'${ws.name}'!${addr}`;
   const refs: ItemSheetRefs = {
     pieceWeightG: sheetRef(pieceWeightCell),
@@ -633,6 +635,32 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
     marginPctCell: sheetRef(marginCell),
     freightPieceCell: freightPieceCell ? sheetRef(freightPieceCell) : undefined,
   };
+}
+
+/** Appearance only, once every row is in place: headings shaded, rules around each figure, everything lined up. */
+function lineUp(ws: ExcelJS.Worksheet, at: { factsLastRow: number; yarnTable: { headerRow: number; lastRow: number }; lastCol: number }) {
+  const { factsLastRow, yarnTable, lastCol } = at;
+  for (let r = 2; r <= factsLastRow; r++) for (const c of [1, 3]) if (ws.getCell(r, c).value) styleFact(ws.getCell(r, c), ws.getCell(r, c + 1));
+
+  for (let r = factsLastRow + 1; r <= ws.rowCount; r++) {
+    const label = ws.getCell(r, 1);
+    if (!label.value) continue;
+    const inYarnTable = r >= yarnTable.headerRow && r <= yarnTable.lastRow;
+    const isSection = label.font?.italic;
+    if (isSection || r === yarnTable.headerRow) shaded(ws, r, lastCol);
+    if (isSection) continue;
+    ruled(ws, r, r, inYarnTable ? lastCol : 2);
+    label.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    for (let c = 2; c <= (inYarnTable ? lastCol : 2); c++) {
+      const cell = ws.getCell(r, c);
+      // Text beside a figure (a material, a dye variant) reads from the left; everything else is a figure.
+      const isText = inYarnTable && (c === 2 || c === 8);
+      cell.alignment = { vertical: 'middle', horizontal: isText ? 'left' : 'right', wrapText: isText || r === yarnTable.headerRow, indent: 1 };
+      // The loss and yield chains are the only formulas without a format of their own.
+      if (cell.value && typeof cell.value === 'object' && 'formula' in cell.value && !cell.numFmt) cell.numFmt = '0.000000';
+    }
+  }
+  finishSheet(ws);
 }
 
 /** Excel sheet names: max 31 chars, no : \ / ? * [ ] */

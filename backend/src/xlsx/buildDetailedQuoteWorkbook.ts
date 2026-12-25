@@ -1,4 +1,6 @@
 import ExcelJS from 'exceljs';
+import { longDate } from '../pdf/layout';
+import { freezeBelow, finishSheet, styleTable, TITLE_FONT } from './style';
 import { prisma } from '../lib/prisma';
 import { resolveCurrentRate } from '../lib/rates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
@@ -277,12 +279,14 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
   const articleRefCol = freight.applies ? 14 : 13;
   const lastCol = articleRefCol;
   summaryWs.mergeCells(1, 1, 1, lastCol);
-  const summaryTitleParts = [`Quote ${quote.quoteNo}`];
-  if (quote.customerEnquiryNo) summaryTitleParts.push(`Enquiry No ${quote.customerEnquiryNo}`);
-  summaryTitleParts.push(quote.customer.name, quote.createdAt.toDateString(), `Currency: ${quote.currency}`);
-  if (freight.termsLabel) summaryTitleParts.push(`Freight Terms: ${freight.termsLabel}`);
-  summaryWs.getCell(1, 1).value = summaryTitleParts.join(' - ');
-  summaryWs.getCell(1, 1).font = { bold: true, size: 13 };
+  summaryWs.mergeCells(2, 1, 2, lastCol);
+  summaryWs.getCell(1, 1).value = `Quote ${quote.quoteNo} - ${quote.customer.name}`;
+  summaryWs.getCell(1, 1).font = TITLE_FONT;
+  const details = [`Date: ${longDate(quote.createdAt)}`];
+  if (quote.customerEnquiryNo) details.push(`Enquiry No: ${quote.customerEnquiryNo}`);
+  details.push(`Currency: ${quote.currency}`);
+  if (freight.termsLabel) details.push(`Freight terms: ${freight.termsLabel}`);
+  summaryWs.getCell(2, 1).value = details.join(',  ');
 
   const headers = [
     'Set #',
@@ -303,11 +307,10 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
   headers.forEach((h, i) => {
     const cell = summaryWs.getCell(3, i + 1);
     cell.value = h;
-    cell.font = { bold: true };
   });
   summaryWs.columns = [
     { width: 8 },
-    { width: 24 },
+    { width: 34 },
     { width: 16 },
     { width: 14 },
     { width: 8 },
@@ -319,7 +322,7 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
     { width: 10 },
     { width: 16 },
     ...(freight.applies ? [{ width: 16 }] : []),
-    { width: 16 },
+    { width: 24 },
   ];
 
   let row = 4;
@@ -360,7 +363,6 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
   if (summaryRows.length > 0) {
     const totalsRow = row;
     summaryWs.getCell(totalsRow, 2).value = 'TOTAL / CONSOLIDATED';
-    summaryWs.getCell(totalsRow, 2).font = { bold: true };
     summaryWs.getCell(totalsRow, 7).value = { formula: `SUM(G${firstDataRow}:G${lastDataRow})` } as any;
     summaryWs.getCell(totalsRow, 7).numFmt = '#,##0';
     summaryWs.getCell(totalsRow, 8).value = { formula: `SUM(H${firstDataRow}:H${lastDataRow})` } as any;
@@ -373,10 +375,11 @@ export async function buildDetailedQuoteWorkbook(quoteId: number): Promise<Excel
       formula: `L${totalsRow}/SUMPRODUCT(J${firstDataRow}:J${lastDataRow},G${firstDataRow}:G${lastDataRow})`,
     } as any;
     summaryWs.getCell(totalsRow, 11).numFmt = '0.00%';
-    for (const col of [2, 7, 8, 11, 12]) {
-      summaryWs.getCell(totalsRow, col).font = { bold: true };
-    }
   }
+  const hasRows = summaryRows.length > 0;
+  styleTable(summaryWs, { headerRow: 3, lastRow: hasRows ? row : 3, lastCol, totalsRow: hasRows ? row : undefined, center: [1, 4, 5, 6] });
+  freezeBelow(summaryWs, 3);
+  finishSheet(summaryWs, { landscape: true, repeatRow: 3 });
 
   return wb;
 }
