@@ -23,6 +23,9 @@ const LABELS: Record<string, string> = {
   marginPctOverride: 'margin %',
   commissionPctOverride: 'commission %',
   dbkPct: 'DBK %',
+  piDate: 'date',
+  qty: 'quantity',
+  buyerOrderNo: "buyer's order no.",
   rosctlRodepPct: 'ROSCTL/RODEP %',
 };
 

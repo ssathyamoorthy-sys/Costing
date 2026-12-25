@@ -51,6 +51,8 @@ model User {
   designsCreated Design[]    @relation("DesignsCreated")
   designsUpdated Design[]    @relation("DesignsUpdated")
   catalogues     Catalogue[]
+  proformasCreated ProformaInvoice[] @relation("ProformasCreated")
+  proformasUpdated ProformaInvoice[] @relation("ProformasUpdated")
 }
 
 model RawMaterial {
@@ -342,6 +344,71 @@ model Quote {
   revisions QuoteRevision[]
   // Every time a reviewer sent this quote back for correction (newest first when read).
   returns   QuoteReturn[]
+  proformas ProformaInvoice[]
+}
+
+// A proforma invoice made from a quote the customer has already been sent. One quote can have several, each
+// for part of the quantity. Everything printed on it is kept here as it was when it was made, so a later
+// change to the quote never alters a document the buyer already holds.
+model ProformaInvoice {
+  id              Int       @id @default(autoincrement())
+  piNo            String    @unique // PI-2026-0001, counted per year
+  quoteId         Int
+  quote           Quote     @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  status          String    @default("ACTIVE") // ACTIVE | CANCELLED
+  // Printed as "Rev 1" and so on. Goes up when a proforma is changed after its PDF was taken (issuedAt), so
+  // two different papers never carry the same number and revision.
+  revision        Int       @default(0)
+  issuedAt        DateTime?
+  piDate          DateTime
+  validUntil      DateTime?
+  currency        String
+  buyerName       String
+  buyerAddress    String?
+  consignee       String?
+  buyerOrderNo    String?
+  paymentTerms    String?
+  deliveryTerms   String?
+  shipment        String?
+  portOfLoading   String?
+  portOfDischarge String?
+  otherTerms      String? // one per line, "Label: text" or plain text
+  bankDetails     String? // same
+  createdById     Int
+  createdBy       User      @relation("ProformasCreated", fields: [createdById], references: [id])
+  updatedById     Int
+  updatedBy       User      @relation("ProformasUpdated", fields: [updatedById], references: [id])
+  cancelledAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  items ProformaInvoiceItem[]
+
+  @@index([quoteId])
+}
+
+model ProformaInvoiceItem {
+  id               Int             @id @default(autoincrement())
+  proformaId       Int
+  proforma         ProformaInvoice @relation(fields: [proformaId], references: [id], onDelete: Cascade)
+  sortOrder        Int
+  // Which item of the quote this is: its set, and its place in that set. Saving a set writes its items anew
+  // with new ids, so an item's own id cannot be used.
+  quoteLineId      Int?
+  quoteLine        QuoteLine?      @relation(fields: [quoteLineId], references: [id], onDelete: SetNull)
+  itemIndex        Int
+  itemName         String
+  quality          String
+  pileYarn         String
+  size             String
+  gsm              Float
+  hsnCode          String?
+  pieceWeightGrams Float?
+  color            String
+  articleRef       String?
+  delivery         String? // when this quantity ships, if the rows ship separately
+  qty              Int // pieces
+  unitPrice        Float // per piece in the proforma's currency, to 2 decimals as printed, freight included
 }
 
 // One "send back for correction" round: a reviewer (Supervisor/Admin, or the owner's manager)
@@ -415,6 +482,7 @@ model QuoteLine {
   costBreakupJson String?
 
   segments QuoteLineSegment[]
+  proformaItems ProformaInvoiceItem[]
 }
 
 model QuoteLineSegment {

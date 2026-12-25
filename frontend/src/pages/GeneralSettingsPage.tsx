@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
+import { Field } from '../components/Field';
 import { useAction } from '../hooks/useAction';
 
 interface Setting {
@@ -12,6 +13,12 @@ interface Setting {
 // The settings costing reads. Listed even before they have a value, so a missing one can be filled in.
 const KNOWN: Record<string, { label: string; hint: string }> = {
   freightExportPerKg: { label: 'Export freight (₹ per kg)', hint: 'Added to every quote unless the quote sets its own freight.' },
+};
+
+// Text printed on proforma invoices, one item per line. May be left empty.
+const PRINTED: Record<string, { label: string; hint: string; placeholder: string }> = {
+  companyDetails: { label: 'Company details', hint: 'Printed under the company name.', placeholder: 'Address\nGSTIN: ...\nIEC: ...' },
+  proformaBankDetails: { label: 'Bank details', hint: 'Filled in on every new proforma invoice, where they can still be changed.', placeholder: 'Bank: ...\nAccount no: ...\nSWIFT: ...' },
 };
 
 export function GeneralSettingsPage() {
@@ -37,14 +44,14 @@ export function GeneralSettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const nameOf = (key: string) => KNOWN[key]?.label ?? key;
+  const nameOf = (key: string) => (KNOWN[key] ?? PRINTED[key])?.label ?? key;
 
   function save(key: string) {
     setSaved(null);
     run(async () => {
-      await api.put(`/general-settings/${key}`, { value: edits[key] });
+      await api.put(`/general-settings/${key}`, { value: edits[key] ?? '' });
       await load();
-      setSaved(`${nameOf(key)} saved. Quotes priced from now on use it.`);
+      setSaved(`${nameOf(key)} saved. ${PRINTED[key] ? 'New proforma invoices' : 'Quotes priced from now on'} use it.`);
     });
   }
 
@@ -53,7 +60,7 @@ export function GeneralSettingsPage() {
       <div className="toolbar">
         <h2>General settings</h2>
       </div>
-      <p className="muted">Costs that are the same for every product and customer.</p>
+      <p className="muted">Costs and printed details that are the same for every product and customer.</p>
       {error && <Alert type="error">{error}</Alert>}
       {saved && <Alert type="success">{saved}</Alert>}
       {!items && !error && <p className="muted">Loading...</p>}
@@ -68,7 +75,7 @@ export function GeneralSettingsPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((s) => (
+              {items.filter((s) => !PRINTED[s.key]).map((s) => (
                 <tr key={s.key}>
                   <td>
                     {nameOf(s.key)}
@@ -97,6 +104,30 @@ export function GeneralSettingsPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {items && (
+        <div className="panel" style={{ maxWidth: 760 }}>
+          <h3>Printed on proforma invoices</h3>
+          <div className="form-grid wide">
+            {Object.entries(PRINTED).map(([key, about]) => {
+              const stored = items.find((s) => s.key === key)?.value ?? '';
+              return (
+                <div key={key}>
+                  <Field>
+                    <label>{about.label}</label>
+                    <textarea rows={6} placeholder={about.placeholder} value={edits[key] ?? ''} onChange={(e) => setEdits({ ...edits, [key]: e.target.value })} disabled={!canEdit} />
+                  </Field>
+                  <p className="hint">{about.hint}</p>
+                  {canEdit && (
+                    <button className="btn small" aria-label={`Save ${about.label.toLowerCase()}`} onClick={() => save(key)} disabled={busy || (edits[key] ?? '').trim() === stored}>
+                      Save
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

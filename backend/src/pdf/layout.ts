@@ -38,21 +38,15 @@ export interface Column<R> {
 }
 
 /**
- * How wide each column is. Every column gets what its longest entry needs; when that is more than the page
- * has, only the columns that may wrap give way, each in proportion to how much it can. Spare width goes to
- * those same columns. Null when even the narrowest version doesn't fit (the caller then uses smaller type).
+ * Spreads the width a table has left over its text columns (all columns when it has none), each in
+ * proportion to its own width. Null when the columns don't fit at all.
  */
-export function fitColumns(natural: number[], minimum: number[], available: number): number[] | null {
-  const total = (list: number[]) => list.reduce((a, b) => a + b, 0);
-  const flexible = natural.map((n, i) => n - minimum[i]);
-  if (total(minimum) > available + 0.01) return null;
-  if (total(natural) > available) {
-    const share = (available - total(minimum)) / total(flexible);
-    return minimum.map((m, i) => m + flexible[i] * share);
-  }
-  const spare = available - total(natural);
-  const growing = total(flexible) > 0 ? natural.map((n, i) => (flexible[i] > 0 ? n : 0)) : natural;
-  return natural.map((n, i) => n + (spare * growing[i]) / total(growing));
+export function fillWidth(widths: number[], wraps: boolean[], available: number): number[] | null {
+  const spare = available - widths.reduce((a, b) => a + b, 0);
+  if (spare < -0.01) return null;
+  const growing = wraps.some(Boolean) ? widths.map((w, i) => (wraps[i] ? w : 0)) : widths;
+  const total = growing.reduce((a, b) => a + b, 0);
+  return widths.map((w, i) => w + (Math.max(0, spare) * growing[i]) / total);
 }
 
 export class CommercialDocument {
@@ -134,36 +128,41 @@ export class CommercialDocument {
     this.y = Math.max(...heights) + 8;
   }
 
-  // The largest type at which every row stays on one line. When there is no such size, the largest at which
-  // the table fits with its text columns wrapped.
+  /** The narrowest a column can be with each of these texts on at most this many lines. */
+  private narrowest(texts: string[], lines: number, atLeast: number): number {
+    const { doc } = this;
+    const full = Math.max(atLeast, ...texts.map((t) => doc.widthOfString(t)));
+    if (lines === 1) return full;
+    const word = Math.max(atLeast, ...texts.flatMap((t) => t.split(/\s+/)).map((w) => Math.min(doc.widthOfString(`${w} `), 90)));
+    const most = doc.currentLineHeight(true) * (lines + 0.5);
+    for (let width = word; width < full; width += 2) if (texts.every((t) => doc.heightOfString(t, { width }) <= most)) return width;
+    return full;
+  }
+
+  // As few lines to a row as the page allows, and the largest type that manages it.
   private columnWidths<R>(columns: Column<R>[], body: string[][], totals: (string | null)[] | undefined): { size: number; widths: number[] } {
     const { doc } = this;
-    const longestWord = (text: string) => Math.max(0, ...text.split(/\s+/).map((word) => doc.widthOfString(`${word} `)));
-    const measure = (size: number) => {
-      const natural: number[] = [];
-      const minimum: number[] = [];
-      columns.forEach((c, i) => {
+    const texts = columns.map((_, i) => [...new Set(body.map((r) => r[i]))]);
+    const wraps = columns.map((c) => !!c.wrap);
+    const fit = (size: number, lines: number) => {
+      const widths = columns.map((c, i) => {
         this.font(size, true);
-        // A long heading may always wrap; the total in a column may not, except the word in the first one.
-        const fixed = Math.max(longestWord(c.label), totals?.[i] && i > 0 ? doc.widthOfString(totals[i]!) : 0);
+        // A heading may always wrap; the total under a column may not, except the word in the first one.
+        const headingWord = Math.max(...c.label.split(/\s+/).map((word) => doc.widthOfString(`${word} `)));
+        const atLeast = Math.max(headingWord, totals?.[i] && i > 0 ? doc.widthOfString(totals[i]!) : 0);
         this.font(size);
-        const full = Math.max(fixed, ...body.map((r) => doc.widthOfString(r[i])));
-        const least = c.wrap ? Math.max(fixed, ...body.map((r) => Math.min(longestWord(r[i]), 90))) : full;
         // +0.5: text measured at exactly the column's width can still wrap by rounding.
-        natural.push(full + PAD_X * 2 + 0.5);
-        minimum.push(Math.min(least, full) + PAD_X * 2 + 0.5);
+        return this.narrowest(texts[i], c.wrap ? lines : 1, atLeast) + PAD_X * 2 + 0.5;
       });
-      return { natural, minimum };
+      return fillWidth(widths, wraps, this.width);
     };
-    const total = (list: number[]) => list.reduce((a, b) => a + b, 0);
-    for (const size of [8.5, 8, 7.5]) {
-      const { natural, minimum } = measure(size);
-      if (total(natural) <= this.width) return { size, widths: fitColumns(natural, minimum, this.width)! };
-    }
-    for (const size of [8.5, 8, 7.5, 7, 6.5, 6]) {
-      const { natural, minimum } = measure(size);
-      const widths = fitColumns(natural, minimum, this.width);
-      if (widths) return { size, widths };
+    for (const [sizes, most] of [[[8.5, 8, 7.5], 3], [[7, 6.5, 6], 8]] as const) {
+      for (let lines = 1; lines <= most; lines++) {
+        for (const size of sizes) {
+          const widths = fit(size, lines);
+          if (widths) return { size, widths };
+        }
+      }
     }
     return { size: 6, widths: columns.map(() => this.width / columns.length) };
   }

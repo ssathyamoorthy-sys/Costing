@@ -29,8 +29,9 @@ import { parseCostSheetWorkbook } from '../xlsx/importCostSheet';
 import type { CostingBreakup } from '../costing/engine';
 import Anthropic from '@anthropic-ai/sdk';
 import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataContext } from '../lib/aiExtract';
-import { MERCHANDISING_ROLES, isOnTeamOf, teamMemberIds } from '../lib/team';
-import { ownedBy, ownerIdOf, ownerOf, type Owned } from '../lib/quoteOwner';
+import { MERCHANDISING_ROLES, teamMemberIds } from '../lib/team';
+import { visibilityError } from '../lib/quoteAccess';
+import { ownedBy, ownerIdOf, ownerOf } from '../lib/quoteOwner';
 import { figuresAtFixedPrice, GREIGE_MATERIAL_LABEL, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
 import { effectiveSourcingType, sourcingOverrides } from '../costing/sourcing';
 import { carryItemOverrides, matchSegment } from '../costing/carryOver';
@@ -284,20 +285,6 @@ const lineFull = {
     },
   },
 } as const;
-
-// Shared by every single-quote read endpoint (detail, PDF, xlsx) - same rule as the list
-// above: Merchandiser can only read their own quote, a Senior Merchandiser their own plus their
-// team's, Purchase can't read quotes at all, Supervisor/Admin can read any. Returns the error to
-// send, or null if the read is allowed.
-async function visibilityError(quote: Owned, user: { role: string; userId: number }): Promise<{ status: number; error: string } | null> {
-  if (user.role === 'PURCHASE' || user.role === 'DESIGNER') return { status: 403, error: 'Quotes are not visible to this role' };
-  const ownerId = ownerIdOf(quote);
-  if (user.role === 'MERCHANDISER' && ownerId !== user.userId) return { status: 403, error: 'Not your quote' };
-  if (user.role === 'SENIOR_MERCHANDISER' && ownerId !== user.userId && !(await isOnTeamOf(user.userId, ownerId))) {
-    return { status: 403, error: "Not your quote or your team's" };
-  }
-  return null;
-}
 
 // Visibility: a Merchandiser sees only their own quotes (created by them, or assigned to them -
 // see lib/quoteOwner.ts); Supervisor and Admin see everything; Purchase has no business reason to see quote data at all (it isn't
@@ -1387,6 +1374,9 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
 quotesRouter.delete('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const quote = await prisma.quote.findUnique({ where: { id: Number(req.params.id) } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
+  // The buyer may be holding these, and they would go with the quote.
+  const active = await prisma.proformaInvoice.findMany({ where: { quoteId: quote.id, status: 'ACTIVE' }, select: { piNo: true } });
+  if (active.length) return res.status(409).json({ error: `This quote has proforma invoices in use (${active.map((p) => p.piNo).join(', ')}). Cancel them before deleting the quote.` });
 
   await prisma.quote.delete({ where: { id: quote.id } });
   res.status(204).send();

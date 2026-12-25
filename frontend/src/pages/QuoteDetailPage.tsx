@@ -39,6 +39,7 @@ import { useRecentItems } from '../hooks/useRecentItems';
 import { ALLOCATED_INCOTERMS, INCOTERM_LABELS, computeFreightAllocation } from '../lib/freightAllocation';
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
+import { ProformaInvoices } from '../components/ProformaInvoices';
 import { count, date, dateTime, money, num, pct, toPercentInput } from '../lib/format';
 import { itemSize } from '../lib/itemSize';
 import { quoteValue, ratePerSet as storedRatePerSet, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
@@ -2458,6 +2459,8 @@ export function QuoteDetailPage() {
           </div>
         )}
       </div>
+
+      <ProformaInvoices quote={quote} />
 
       {seesCosts && (
         <div className="panel">

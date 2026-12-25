@@ -222,6 +222,9 @@ tbody tr:hover td.empty { background: none; }
 
 /* --- Forms --- */
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; align-items: start; }
+.form-grid.wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+/* Only groups boxes so they can be switched off together. */
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field label { font-size: 12.5px; color: var(--text); font-weight: 500; line-height: 1.35; }
 .field label .muted { font-weight: 400; }
@@ -360,6 +363,15 @@ label:has(> .file-in-button:focus-visible) { outline: 2px solid var(--blue); out
 .set-figures { margin-bottom: 14px; }
 .table-scroll { overflow-x: auto; }
 .set-top + .table-scroll { margin-top: 14px; }
+.proforma-items { min-width: 940px; }
+.proforma-items td { vertical-align: top; }
+.proforma-items td:has(> input) { padding-block: 5px; }
+.proforma-items input { width: 100%; min-width: 84px; padding: 5px 8px; min-height: 32px; font-size: 13px; }
+.proforma-items input[type="number"] { width: 104px; text-align: right; }
+.proforma-items tfoot th { border-bottom: 0; }
+.row-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.add-item { margin-top: 12px; }
+.add-item select { max-width: 100%; padding: 6px 10px; min-height: 34px; }
 /* A picker's list has to be able to hang out below the table it sits in. */
 .table-scroll.overflow-visible { overflow: visible; }
 .cost-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px 32px; align-items: start; }

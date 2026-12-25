@@ -16,6 +16,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { ExchangeRatesPage } from './pages/ExchangeRatesPage';
 import { GeneralSettingsPage } from './pages/GeneralSettingsPage';
 import { UsersPage } from './pages/UsersPage';
+import { ProformaPage } from './pages/ProformaPage';
 import { QuotesListPage } from './pages/QuotesListPage';
 import { QuoteDetailPage } from './pages/QuoteDetailPage';
 import { TemplatesPage } from './pages/TemplatesPage';
@@ -69,6 +70,8 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/quotes" element={<QuotesListPage />} />
         <Route path="/quotes/:id" element={<PerId Page={QuoteDetailPage} />} />
+        <Route path="/quotes/:quoteId/proforma/new" element={<ProformaPage />} />
+        <Route path="/quotes/:quoteId/proforma/:id" element={<PerId Page={ProformaPage} />} />
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/library/new" element={<DesignEditPage />} />

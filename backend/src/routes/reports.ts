@@ -453,7 +453,7 @@ reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
 });
 
 // --- 14. Master data change log ---
-const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design'];
+const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design', 'ProformaInvoice'];
 
 reportsRouter.get('/change-log', async (req, res) => {
   const { entityType, from, to } = req.query as Record<string, string | undefined>;

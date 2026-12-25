@@ -1,25 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { figure, fitColumns, longDate } from './layout';
+import { figure, fillWidth, longDate } from './layout';
 
-const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
-
-describe('fitColumns', () => {
-  it('fills the page when everything fits', () => {
-    const widths = fitColumns([50, 100, 50], [50, 100, 50], 300)!;
-    expect(sum(widths)).toBeCloseTo(300, 6);
-    widths.forEach((w, i) => expect(w).toBeGreaterThanOrEqual([50, 100, 50][i]));
+describe('fillWidth', () => {
+  it('gives the spare width to the text columns only', () => {
+    expect(fillWidth([50, 100, 50], [false, true, false], 300)).toEqual([50, 200, 50]);
+    expect(fillWidth([50, 100, 50], [true, true, false], 260)).toEqual([70, 140, 50]);
   });
 
-  it('takes the space from the columns that can give it, never below their minimum', () => {
-    const widths = fitColumns([60, 200, 200], [60, 80, 80], 300)!;
-    expect(widths[0]).toBeCloseTo(60, 6); // a figure column: it cannot shrink
-    expect(sum(widths)).toBeCloseTo(300, 6);
-    expect(widths[1]).toBeGreaterThanOrEqual(80);
-    expect(widths[2]).toBeGreaterThanOrEqual(80);
+  it('spreads it over every column when there is no text column', () => {
+    expect(fillWidth([50, 100], [false, false], 300)).toEqual([100, 200]);
   });
 
-  it('says so when even the narrowest columns do not fit', () => {
-    expect(fitColumns([60, 200], [60, 150], 200)).toBeNull();
+  it('says so when the columns do not fit', () => {
+    expect(fillWidth([60, 200], [false, true], 200)).toBeNull();
   });
 });
 

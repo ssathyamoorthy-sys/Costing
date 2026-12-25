@@ -488,6 +488,7 @@ const LOGGED_MASTERS: Record<string, string> = {
   GeneralSetting: 'General settings',
   ScenarioRule: 'Scenario rules',
   Design: 'Product library',
+  ProformaInvoice: 'Proforma invoices',
 };
 interface ChangeLogRow {
   id: number;

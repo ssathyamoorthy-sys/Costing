@@ -683,3 +683,76 @@ export interface GreigeApplyResult {
   ratePerSetAfter: Record<string, number>;
   currency: string;
 }
+
+// --- Proforma invoices ---
+
+/** An item of the quote that can go on a proforma. */
+export interface QuotedItem {
+  quoteLineId: number;
+  itemIndex: number;
+  setNo: number;
+  itemName: string;
+  quality: string;
+  pileYarn: string;
+  size: string;
+  gsm: number;
+  color: string;
+  articleRef: string | null;
+  unitPrice: number | null; // null until the quote has a price for it
+  quotedQty: number;
+  onOthers: number; // pieces already on the quote's other proformas
+}
+
+export interface ProformaItem extends Pick<QuotedItem, 'itemIndex' | 'itemName' | 'quality' | 'pileYarn' | 'size' | 'gsm' | 'color' | 'articleRef'> {
+  id?: number; // once saved
+  quoteLineId: number | null; // null when its set has since been removed from the quote
+  delivery: string | null;
+  qty: number;
+  unitPrice: number;
+}
+
+export interface ProformaTerms {
+  buyerName: string;
+  buyerAddress: string | null;
+  consignee: string | null;
+  buyerOrderNo: string | null;
+  paymentTerms: string | null;
+  deliveryTerms: string | null;
+  shipment: string | null;
+  portOfLoading: string | null;
+  portOfDischarge: string | null;
+  otherTerms: string | null;
+  bankDetails: string | null;
+}
+
+export interface Proforma extends ProformaTerms {
+  id: number;
+  piNo: string;
+  number: string; // with its revision: "PI-2026-0001 Rev 1"
+  revision: number;
+  status: 'ACTIVE' | 'CANCELLED';
+  issuedAt: string | null; // when the PDF of this version was first taken
+  piDate: string;
+  validUntil: string | null;
+  currency: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: { name: string };
+  updatedBy: { name: string };
+  total: number;
+}
+
+/** What the proforma page loads, for a new one (nothing saved yet) and an existing one alike. */
+export interface ProformaForm {
+  proforma: Partial<Proforma> & Partial<ProformaTerms> & { currency: string; buyerName: string; items: ProformaItem[] };
+  quote: { id: number; quoteNo: string; customerName: string };
+  quotedItems: QuotedItem[];
+  mayChange: boolean;
+}
+
+export interface ProformaList {
+  proformas: (Proforma & { qty: number })[];
+  quotedQty: number;
+  leftQty: number;
+  mayCreate: boolean;
+}
