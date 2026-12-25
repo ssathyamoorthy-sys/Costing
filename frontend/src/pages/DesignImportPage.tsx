@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ApiError, openBinary, uploadDesignPhoto, uploadFile, api } from '../api';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
-import { canEditLibrary } from '../types';
+import { canEditLibrary, canManageLibrary } from '../types';
 
 interface ImportRow {
   rowNo: number;
@@ -146,6 +146,7 @@ export function DesignImportPage() {
         <h4 style={{ marginTop: 0 }}>2. Upload the filled Excel file</h4>
         <p className="muted" style={{ marginTop: 0 }}>
           You see a preview first - nothing is saved until you confirm. New designs arrive as <strong>Drafts</strong>; blank cells never erase existing data.
+          {!canManageLibrary(user?.role) && <> Only a Supervisor or Admin can change a design that is already in the library, so rows for existing codes are <strong>skipped</strong>.</>}
         </p>
         <button className="btn" disabled={busy} onClick={() => excelRef.current?.click()}>
           {busy && !preview ? 'Reading...' : 'Choose Excel file...'}
@@ -204,7 +205,7 @@ export function DesignImportPage() {
         {imported && (
           <div style={{ marginTop: 12 }}>
             <Alert type="success">
-              Imported: {imported.created} new draft{imported.created === 1 ? '' : 's'}, {imported.updated} updated. Now add photos below, then publish each design from the library.
+              Imported: {imported.created} new draft{imported.created === 1 ? '' : 's'}, {imported.updated} updated. Now add photos below{canManageLibrary(user?.role) ? ', then publish each design from the library' : ' (a Supervisor or Admin publishes the designs)'}.
             </Alert>
           </div>
         )}

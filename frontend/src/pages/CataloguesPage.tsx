@@ -76,7 +76,7 @@ export function CataloguesPage() {
             </thead>
             <tbody>
               {list.map((c) => {
-                const mayChange = c.createdById === user?.id || privileged;
+                const mayChange = privileged; // only a Supervisor/Admin changes or deletes a saved catalogue
                 return (
                   <tr key={c.id}>
                     <td>

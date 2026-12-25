@@ -101,10 +101,13 @@ you're done. No separate frontend server needed.
   Designer account is not seeded: create it under User Rights. Towels are sized
   by width x length; a bathrobe (item type Bathrobe, or - with no item type
   linked - a "robe" category) is sized by **size name and GSM** only, as length
-  and width don't apply to a garment (Excel: `S@400, M@400, XL@420`). A
-  Supervisor or Admin can edit and delete any design (one at a time, or tick
-  several for a bulk delete) and edit or delete any catalogue; the Designer adds
-  and edits designs, and a merchandiser changes only their own catalogues.
+  and width don't apply to a garment (Excel: `S@400, M@400, XL@420`).
+  **Who can change what:** only a Supervisor or Admin can change, publish or
+  delete a saved design (one at a time, or tick several for a bulk delete),
+  remove or reorder its photos, and change or delete a saved catalogue. The
+  Designer adds new designs (always Drafts - an Excel import can add designs but
+  skips codes already in the library) and adds photos to a Draft; a merchandiser
+  builds catalogues but, once saved, cannot change or delete them.
 - **Teams and send-back**: a Senior Merchandiser manages up to 3
   merchandisers and sees their quotes (read-only); a Supervisor - or the
   owner's manager - can send a pending quote back for correction with remarks

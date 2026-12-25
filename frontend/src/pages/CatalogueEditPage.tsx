@@ -69,9 +69,12 @@ export function CatalogueEditPage() {
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const byId = useMemo(() => new Map(library.map((d) => [d.id, d])), [library]);
-  const mayChange = isNew || (saved != null && (saved.createdById === user?.id || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN'));
+  // Anyone who can quote may START a catalogue; once it is saved only a Supervisor/Admin changes it.
+  const privileged = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const mayChange = isNew || (saved != null && privileged);
   const payload = { name: name.trim(), customerId: customerId === '' ? null : customerId, layout, fields, designIds };
   const dirty = isNew || !saved || JSON.stringify(payload) !== JSON.stringify({ name: saved.name, customerId: saved.customerId, layout: saved.layout, fields: saved.fields, designIds: saved.designIds });
+  const mustSaveFirst = isNew && !privileged;
   const tooManyDetails = layout === 'SIX_UP' && detailCount(fields) > MAX_DETAILS_SIX_UP;
   const skippedCount = designIds.filter((d) => byId.get(d)?.status !== 'PUBLISHED').length;
 
@@ -171,10 +174,11 @@ export function CatalogueEditPage() {
               Delete
             </button>
           )}
-          <button className="btn" disabled={busy || designIds.length === 0} onClick={showPreview}>
+          {/* For someone who can't change a saved catalogue, previewing must not silently save (and lock) it. */}
+          <button className="btn" disabled={busy || designIds.length === 0 || mustSaveFirst} onClick={showPreview} title={mustSaveFirst ? 'Save the catalogue first' : undefined}>
             Preview PDF
           </button>
-          <button className="btn primary" disabled={busy || designIds.length === 0} onClick={exportPdf}>
+          <button className="btn primary" disabled={busy || designIds.length === 0 || mustSaveFirst} onClick={exportPdf} title={mustSaveFirst ? 'Save the catalogue first' : undefined}>
             Export PDF
           </button>
         </div>
@@ -194,7 +198,8 @@ export function CatalogueEditPage() {
           </div>
         </Modal>
       )}
-      {!mayChange && saved && <Alert type="warning">This catalogue belongs to {saved.createdByName}. You can view it and export the PDF, but only they (or a Supervisor) can change it.</Alert>}
+      {!mayChange && saved && <Alert type="warning">You can view this catalogue and export its PDF. Only a Supervisor or Admin can change or delete a saved catalogue{saved.createdById === user?.id ? ' - including one you made' : ` (it was made by ${saved.createdByName})`}.</Alert>}
+      {isNew && !privileged && <Alert type="warning">Choose the name, layout and designs carefully: once you save this catalogue, only a Supervisor or Admin can change or delete it.</Alert>}
       {skippedCount > 0 && <Alert type="warning">{skippedCount} design{skippedCount === 1 ? ' is' : 's are'} no longer published and will be left out of the PDF.</Alert>}
 
       <div className="design-edit-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.2fr)' }}>

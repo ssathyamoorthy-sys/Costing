@@ -6,7 +6,7 @@ import { Alert } from '../components/Alert';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { canEditLibrary, isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
+import { canEditLibrary, canManageLibrary, isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
 
 interface SizeRow {
   label: string; // garments (bathrobes): the size - S, M, L, XL...
@@ -62,7 +62,10 @@ export function DesignEditPage() {
   const location = useLocation();
   const { user } = useAuth();
   const allowed = canEditLibrary(user?.role);
-  const canDelete = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  // A Designer adds a design and photos to a draft; changing, publishing or deleting what is saved is
+  // for a Supervisor or Admin.
+  const canManage = canManageLibrary(user?.role);
+  const canDelete = canManage;
 
   const [design, setDesign] = useState<Design | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
@@ -157,7 +160,7 @@ export function DesignEditPage() {
       const payload = buildPayload(status);
       if (isNew) {
         const created = await api.post<Design>('/designs', payload);
-        navigate(`/library/${created.id}`, { replace: true, state: { notice: 'Design saved as a draft. Now add its photos below, then publish it.' } });
+        navigate(`/library/${created.id}`, { replace: true, state: { notice: canManage ? 'Design saved as a draft. Now add its photos below, then publish it.' : 'Design saved as a draft. Now add its photos below. A Supervisor or Admin will review and publish it - the details can no longer be changed here.' } });
         return;
       }
       const updated = await api.put<Design>(`/designs/${id}`, payload);
@@ -228,6 +231,7 @@ export function DesignEditPage() {
   }
 
   const published = design?.status === 'PUBLISHED';
+  const readOnly = !isNew && !canManage;
   // A message handed over by the router right after a new design was created (the editor is reused
   // when /library/new becomes /library/:id, so it has to be read from the location, not at mount).
   const handoffNotice = typeof (location.state as { notice?: string } | null)?.notice === 'string' ? (location.state as { notice: string }).notice : null;
@@ -253,7 +257,7 @@ export function DesignEditPage() {
             <button className="btn primary" disabled={saving} onClick={() => save()}>
               {saving ? 'Saving...' : 'Save draft'}
             </button>
-          ) : published ? (
+          ) : readOnly ? null : published ? (
             <>
               <button className="btn" disabled={saving} onClick={() => save('DRAFT')} title="Hide this design from merchandisers again">
                 Unpublish
@@ -276,6 +280,13 @@ export function DesignEditPage() {
       </div>
       {error && <Alert type="error">{error}</Alert>}
       {notice && <Alert type="success">{notice}</Alert>}
+      {isNew && !canManage && <Alert type="warning">Check the details before you save: once this design is saved you can add photos to it, but only a Supervisor or Admin can change, publish or delete it.</Alert>}
+      {readOnly && (
+        <Alert type="warning">
+          Only a Supervisor or Admin can change, publish or delete a saved design.{' '}
+          {published ? 'This one is published, so it is view-only for you.' : 'While it is still a draft you can add photos below.'}
+        </Alert>
+      )}
       {handoffNotice && !handoffDismissed && !notice && (
         <Alert type="success">
           {handoffNotice}{' '}
@@ -300,16 +311,22 @@ export function DesignEditPage() {
                     <div className="tile" key={pid}>
                       <DesignImage designId={design.id} photoId={pid} alt={`Photo ${i + 1}`} />
                       <div className="tools">
-                        {i === 0 ? <span className="cover-badge">Cover</span> : <button className="btn small" onClick={() => move(i, 0)} title="Use as the cover photo">Make cover</button>}
-                        <button className="btn small" disabled={i === 0} onClick={() => move(i, i - 1)} aria-label="Move earlier">&larr;</button>
-                        <button className="btn small" disabled={i === design.photoIds.length - 1} onClick={() => move(i, i + 1)} aria-label="Move later">&rarr;</button>
-                        <button className="btn small danger-ghost" onClick={() => removePhoto(pid)}>Remove</button>
+                        {i === 0 ? <span className="cover-badge">Cover</span> : canManage && <button className="btn small" onClick={() => move(i, 0)} title="Use as the cover photo">Make cover</button>}
+                        {canManage && (
+                          <>
+                            <button className="btn small" disabled={i === 0} onClick={() => move(i, i - 1)} aria-label="Move earlier">&larr;</button>
+                            <button className="btn small" disabled={i === design.photoIds.length - 1} onClick={() => move(i, i + 1)} aria-label="Move later">&rarr;</button>
+                            <button className="btn small danger-ghost" onClick={() => removePhoto(pid)}>Remove</button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
                 </div>
               )}
-              {design.photoIds.length < 8 ? (
+              {readOnly && published ? (
+                <p className="muted" style={{ marginBottom: 0 }}>Only a Supervisor or Admin can add photos to a published design.</p>
+              ) : design.photoIds.length < 8 ? (
                 <div
                   className={`dropzone ${dragOver ? 'over' : ''}`}
                   style={{ marginTop: design.photoIds.length ? 12 : 0 }}
@@ -331,6 +348,7 @@ export function DesignEditPage() {
             </>
           )}
 
+          <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <h4 style={{ marginTop: 22 }}>Colourways</h4>
           <div className="inline-rows">
             {form.colorways.map((c, i) => (
@@ -349,10 +367,12 @@ export function DesignEditPage() {
           <button className="btn small" onClick={() => set('colorways', [...form.colorways, { name: '', hex: '#2f6f8f' }])}>
             + Add colourway
           </button>
+          </fieldset>
         </div>
 
         <div className="panel">
           <h4 style={{ marginTop: 0 }}>Specification</h4>
+          <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <datalist id="categories">{lookups?.categories.map((c) => <option key={c} value={c} />)}</datalist>
           <datalist id="collections">{lookups?.collections.map((c) => <option key={c} value={c} />)}</datalist>
           <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' }}>
@@ -433,6 +453,7 @@ export function DesignEditPage() {
               <label>Linked product (quality)</label>
               <SearchableSelect
                 value={form.productId}
+                disabled={readOnly}
                 onChange={(v) => set('productId', v === '' ? '' : Number(v))}
                 options={(lookups?.products ?? []).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                 placeholder="None"
@@ -442,12 +463,15 @@ export function DesignEditPage() {
               <label>Item type</label>
               <SearchableSelect
                 value={form.itemTypeId}
+                disabled={readOnly}
                 onChange={(v) => set('itemTypeId', v === '' ? '' : Number(v))}
                 options={(lookups?.itemTypes ?? []).map((t) => ({ value: t.id, label: t.name }))}
                 placeholder="None"
               />
             </div>
           </div>
+
+          </fieldset>
 
           {!isNew && canDelete && (
             <div style={{ marginTop: 24 }}>

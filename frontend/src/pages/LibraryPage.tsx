@@ -7,7 +7,7 @@ import { DesignDetailModal, Swatches } from '../components/DesignDetailModal';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { DEFAULT_CATALOGUE_FIELDS, canEditLibrary, canUseCatalogues, distinctGsm, sizeLabel2, type Catalogue, type Customer, type Design } from '../types';
+import { DEFAULT_CATALOGUE_FIELDS, canEditLibrary, canManageLibrary, canUseCatalogues, distinctGsm, sizeLabel2, type Catalogue, type Customer, type Design } from '../types';
 
 const PAGE_SIZE = 24;
 
@@ -16,8 +16,8 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const editor = canEditLibrary(user?.role);
   const catalogueUser = canUseCatalogues(user?.role);
-  // Only a Supervisor or Admin may delete designs (a Designer adds and edits them).
-  const canDelete = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  // Only a Supervisor or Admin may change or delete a saved design (a Designer adds new ones).
+  const canManage = canManageLibrary(user?.role);
   const [designs, setDesigns] = useState<Design[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; link?: { to: string; label: string } } | null>(null);
@@ -188,7 +188,7 @@ export function LibraryPage() {
                 Quote this design...
               </button>
             )}
-            {canDelete && (
+            {canManage && (
               <button className="btn small danger-ghost" onClick={() => setToDelete(selectedDesigns)} title="Permanently delete the selected designs">
                 Delete...
               </button>
@@ -259,12 +259,18 @@ export function LibraryPage() {
           onClose={() => setDetail(null)}
           actions={
             <>
-              {editor && (
+              {canManage ? (
                 <Link className="btn" to={`/library/${detail.id}`}>
                   Edit
                 </Link>
+              ) : (
+                editor && (
+                  <Link className="btn" to={`/library/${detail.id}`}>
+                    {detail.status === 'DRAFT' ? 'Open / add photos' : 'Open'}
+                  </Link>
+                )
               )}
-              {canDelete && (
+              {canManage && (
                 <button className="btn danger-ghost" onClick={() => { setToDelete([detail]); setDetail(null); }}>
                   Delete
                 </button>
@@ -326,8 +332,9 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
 
   useEffect(() => {
     api.get<Catalogue[]>('/catalogues').then((list) => {
-      // Only the catalogues this person may change.
-      const mine = list.filter((c) => c.createdById === user?.id || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN');
+      // Only a Supervisor/Admin can change a saved catalogue, so only they can add to an existing one;
+      // anyone else starts a new catalogue.
+      const mine = canManageLibrary(user?.role) ? list : [];
       setCatalogues(mine);
       setTarget(mine.length ? mine[0].id : 'new');
     }).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
@@ -363,14 +370,20 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
         <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
           <div className="field">
             <label>Catalogue</label>
-            <select value={target} onChange={(e) => setTarget(e.target.value === 'new' ? 'new' : Number(e.target.value))}>
-              {catalogues.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.designIds.length})
-                </option>
-              ))}
-              <option value="new">+ New catalogue...</option>
-            </select>
+            {catalogues.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                This starts a new catalogue. Once a catalogue is saved only a Supervisor or Admin can change it, so choose the designs before you save.
+              </p>
+            ) : (
+              <select value={target} onChange={(e) => setTarget(e.target.value === 'new' ? 'new' : Number(e.target.value))}>
+                {catalogues.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.designIds.length})
+                  </option>
+                ))}
+                <option value="new">+ New catalogue...</option>
+              </select>
+            )}
           </div>
           {target === 'new' && (
             <div className="field">
@@ -386,7 +399,7 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
           Cancel
         </button>
         <button className="btn primary" disabled={busy || catalogues === null} onClick={save}>
-          {busy ? 'Saving...' : `Add ${designIds.length} design${designIds.length === 1 ? '' : 's'}`}
+          {busy ? 'Saving...' : target === 'new' ? `Create catalogue with ${designIds.length} design${designIds.length === 1 ? '' : 's'}` : `Add ${designIds.length} design${designIds.length === 1 ? '' : 's'}`}
         </button>
       </div>
     </Modal>

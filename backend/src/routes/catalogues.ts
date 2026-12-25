@@ -7,8 +7,8 @@ import { CATALOGUE_FIELDS, CATALOGUE_LAYOUTS, DEFAULT_CATALOGUE_FIELDS, MAX_DETA
 
 // Catalogues: a saved selection of PUBLISHED designs for a customer, exported as a PDF. They carry
 // no prices by construction (the library has none). Anyone who can quote can build one; everyone
-// among them can read the others' (they're shared sales material), but only the owner or a
-// Supervisor/Admin changes or deletes one.
+// among them can read the others' (they're shared sales material), but once it is saved only a
+// Supervisor/Admin changes or deletes it - not even the person who made it.
 export const cataloguesRouter = Router();
 cataloguesRouter.use(requireAuth);
 const USERS = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'SUPERVISOR', 'ADMIN'] as const;
@@ -115,8 +115,8 @@ cataloguesRouter.put('/:id', async (req, res) => {
   const id = Number(req.params.id);
   const existing = await loadCatalogue(id);
   if (!existing) return res.status(404).json({ error: 'Catalogue not found' });
-  if (existing.createdById !== req.user!.userId && !isPrivileged(req.user!.role)) {
-    return res.status(403).json({ error: `Only ${existing.createdBy.name} or a Supervisor can change this catalogue.` });
+  if (!isPrivileged(req.user!.role)) {
+    return res.status(403).json({ error: 'Only a Supervisor or Admin can change a saved catalogue.' });
   }
   const parsed = catalogueSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
@@ -147,8 +147,8 @@ cataloguesRouter.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
   const existing = await loadCatalogue(id);
   if (!existing) return res.status(404).json({ error: 'Catalogue not found' });
-  if (existing.createdById !== req.user!.userId && !isPrivileged(req.user!.role)) {
-    return res.status(403).json({ error: `Only ${existing.createdBy.name} or a Supervisor can delete this catalogue.` });
+  if (!isPrivileged(req.user!.role)) {
+    return res.status(403).json({ error: 'Only a Supervisor or Admin can delete a saved catalogue.' });
   }
   await prisma.catalogue.delete({ where: { id } });
   res.status(204).end();

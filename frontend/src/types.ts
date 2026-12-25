@@ -536,6 +536,10 @@ export interface DesignLookups {
 
 // Who maintains the library (add/edit/photos/import) - everyone else reads published designs.
 export const canEditLibrary = (role?: Role) => role === 'DESIGNER' || role === 'SUPERVISOR' || role === 'ADMIN';
+// Who may CHANGE or DELETE what is already saved - a design (spec, publishing, photos), a catalogue.
+// The Designer adds designs and photos to a draft, a merchandiser builds catalogues, but neither can
+// alter or remove them afterwards.
+export const canManageLibrary = (role?: Role) => role === 'SUPERVISOR' || role === 'ADMIN';
 // Who builds catalogues and quotes from it.
 export const canUseCatalogues = (role?: Role) => role === 'MERCHANDISER' || role === 'SENIOR_MERCHANDISER' || role === 'SUPERVISOR' || role === 'ADMIN';
 
