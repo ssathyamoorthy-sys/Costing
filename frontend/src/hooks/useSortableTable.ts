@@ -28,13 +28,13 @@ export function useSortableTable<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, sortKey, sortDir]);
 
-  function toggleSort(key: string) {
-    if (sortKey === key) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(key);
-      setSortDir('asc');
-    }
+  /** Sorts by a column, or turns the order round if it already is. `first` is the direction a newly picked
+   * column starts in: dates are more useful newest first. Returns the direction now in use. */
+  function toggleSort(key: string, first: SortDir = 'asc'): SortDir {
+    const dir = sortKey !== key ? first : sortDir === 'asc' ? 'desc' : 'asc';
+    setSortKey(key);
+    setSortDir(dir);
+    return dir;
   }
 
   return { sorted, sortKey, sortDir, toggleSort };

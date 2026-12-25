@@ -30,6 +30,7 @@ import type { CostingBreakup } from '../costing/engine';
 import Anthropic from '@anthropic-ai/sdk';
 import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataContext } from '../lib/aiExtract';
 import { MERCHANDISING_ROLES, isOnTeamOf, teamMemberIds } from '../lib/team';
+import { ownedBy, ownerIdOf, ownerOf, type Owned } from '../lib/quoteOwner';
 import { figuresAtFixedPrice, GREIGE_MATERIAL_LABEL, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
 import { effectiveSourcingType, sourcingOverrides } from '../costing/sourcing';
 import { carryItemOverrides, matchSegment } from '../costing/carryOver';
@@ -50,6 +51,15 @@ const quoteColumns = Object.fromEntries(
     .filter((f) => f !== 'purchaseOrderData')
     .map((f) => [f, true]),
 ) as Omit<Record<Prisma.QuoteScalarFieldEnum, true>, 'purchaseOrderData'>;
+
+// What is sent about the people on a quote. managerId lets the page know whether the viewer is its owner's
+// manager (they may send it back for correction, but not edit or approve it).
+const ownerFields = { id: true, name: true, managerId: true } as const;
+
+/** A change to a quote's sets counts as an edit of the quote itself (its "Last edited" date). */
+function markEdited(quoteId: number) {
+  return prisma.quote.update({ where: { id: quoteId }, data: { updatedAt: new Date() }, select: { id: true } });
+}
 
 // The margin, commission and interest a customer is priced at are cost data as well: they are
 // removed from the customer and the quote's own overrides for anyone who can't see the breakup.
@@ -187,6 +197,7 @@ async function saveLivePrice({ line, allSegments, result }: LiveLine) {
       }),
     ),
     prisma.quoteLine.update({ where: { id: line.id }, data: { costBreakupJson: JSON.stringify({ ratePerSet: result.ratePerSet }) } }),
+    markEdited(line.quoteId),
   ]);
 }
 
@@ -290,17 +301,18 @@ const lineFull = {
 // above: Merchandiser can only read their own quote, a Senior Merchandiser their own plus their
 // team's, Purchase can't read quotes at all, Supervisor/Admin can read any. Returns the error to
 // send, or null if the read is allowed.
-async function visibilityError(quote: { createdById: number }, user: { role: string; userId: number }): Promise<{ status: number; error: string } | null> {
+async function visibilityError(quote: Owned, user: { role: string; userId: number }): Promise<{ status: number; error: string } | null> {
   if (user.role === 'PURCHASE' || user.role === 'DESIGNER') return { status: 403, error: 'Quotes are not visible to this role' };
-  if (user.role === 'MERCHANDISER' && quote.createdById !== user.userId) return { status: 403, error: 'Not your quote' };
-  if (user.role === 'SENIOR_MERCHANDISER' && quote.createdById !== user.userId && !(await isOnTeamOf(user.userId, quote.createdById))) {
+  const ownerId = ownerIdOf(quote);
+  if (user.role === 'MERCHANDISER' && ownerId !== user.userId) return { status: 403, error: 'Not your quote' };
+  if (user.role === 'SENIOR_MERCHANDISER' && ownerId !== user.userId && !(await isOnTeamOf(user.userId, ownerId))) {
     return { status: 403, error: "Not your quote or your team's" };
   }
   return null;
 }
 
-// Visibility: a Merchandiser sees only the enquiries/quotes they created; Supervisor and
-// Admin see everything; Purchase has no business reason to see quote data at all (it isn't
+// Visibility: a Merchandiser sees only their own quotes (created by them, or assigned to them -
+// see lib/quoteOwner.ts); Supervisor and Admin see everything; Purchase has no business reason to see quote data at all (it isn't
 // in their nav either - see Layout.tsx) so it's blocked outright.
 quotesRouter.get('/', async (req, res) => {
   if (req.user!.role === 'PURCHASE' || req.user!.role === 'DESIGNER') return res.status(403).json({ error: 'Quotes are not visible to this role' });
@@ -309,15 +321,20 @@ quotesRouter.get('/', async (req, res) => {
   const { role, userId } = req.user!;
   // Merchandiser: own only. Senior Merchandiser: own + their team's (unless they ask for just
   // their own with ?mine=true). Everyone else who can see quotes at all sees all of them.
-  let where: { createdById: number | { in: number[] } } | undefined;
-  if (role === 'MERCHANDISER' || mine) where = { createdById: userId };
-  else if (role === 'SENIOR_MERCHANDISER') where = { createdById: { in: [userId, ...(await teamMemberIds(userId))] } };
+  let where: Prisma.QuoteWhereInput | undefined;
+  if (role === 'MERCHANDISER' || mine) where = ownedBy([userId]);
+  else if (role === 'SENIOR_MERCHANDISER') where = ownedBy([userId, ...(await teamMemberIds(userId))]);
   const quotes = await prisma.quote.findMany({
     where,
-    select: { ...quoteColumns, customer: true, createdBy: { select: { name: true } }, lines: { include: lineFull } },
+    select: { ...quoteColumns, customer: true, createdBy: { select: ownerFields }, assignedTo: { select: ownerFields }, lines: { include: lineFull } },
     orderBy: { createdAt: 'desc' },
   });
-  res.json(quotes.map((q) => ({ ...sanitizeQuoteTerms(q, role), lines: sanitizeLinesForRole(q.lines, role) })));
+  res.json(quotes.map((q) => ({ ...sanitizeQuoteTerms(q, role), owner: ownerOf(q), lines: sanitizeLinesForRole(q.lines, role) })));
+});
+
+// Who a quote can be assigned to. Before /:id, which would otherwise take "assignees" for an id.
+quotesRouter.get('/assignees', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
+  res.json(await prisma.user.findMany({ where: { active: true, role: { in: [...MERCHANDISING_ROLES] } }, select: { id: true, name: true, role: true }, orderBy: { name: 'asc' } }));
 });
 
 // Dashboard notification counts - cheap counts only (no nested lines/segments/items).
@@ -332,9 +349,8 @@ quotesRouter.get('/:id', async (req, res) => {
     select: {
       ...quoteColumns,
       customer: true,
-      // managerId lets the page know whether the viewer is this quote's owner's manager
-      // (they may send it back for correction, but not edit or approve it).
-      createdBy: { select: { name: true, managerId: true } },
+      createdBy: { select: ownerFields },
+      assignedTo: { select: ownerFields },
       approvedBy: { select: { name: true } },
       lockedBy: { select: { name: true } },
       purchaseOrderUploadedBy: { select: { name: true } },
@@ -345,7 +361,7 @@ quotesRouter.get('/:id', async (req, res) => {
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const visErr = await visibilityError(quote, req.user!);
   if (visErr) return res.status(visErr.status).json({ error: visErr.error });
-  res.json({ ...sanitizeQuoteTerms(quote, req.user!.role), lines: sanitizeLinesForRole(quote.lines, req.user!.role) });
+  res.json({ ...sanitizeQuoteTerms(quote, req.user!.role), owner: ownerOf(quote), lines: sanitizeLinesForRole(quote.lines, req.user!.role) });
 });
 
 // --- Cost-revision drift: diff each line's resolved master-data inputs (yarn rate, weaving
@@ -710,7 +726,7 @@ quotesRouter.get('/:id/lines/:lineId/greige-scenario.xlsx', async (req, res) => 
   }
   const quoteId = Number(req.params.id);
   const lineId = Number(req.params.lineId);
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { quoteNo: true, createdById: true, lines: { select: { id: true } } } });
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { quoteNo: true, createdById: true, assignedToId: true, lines: { select: { id: true } } } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const visErr = await visibilityError(quote, req.user!);
   if (visErr) return res.status(visErr.status).json({ error: visErr.error });
@@ -959,6 +975,7 @@ quotesRouter.post('/:id/apply-revised-costs', requireRole(...MERCHANDISING_ROLES
       where: { id: line.id },
       data: { costBreakupJson: JSON.stringify({ ratePerSet: newLineRatePerSet }) },
     });
+    await markEdited(quoteId);
   }
 
   res.json({ warnings: [] });
@@ -1459,6 +1476,8 @@ const createQuoteSchema = z.object({
   customerId: z.number().int().positive(),
   validityDate: z.string().optional(),
   customerEnquiryNo: z.string().optional(),
+  // Supervisor/Admin only: whose quote it is from the start, instead of their own.
+  assignToId: z.number().int().positive().optional(),
 });
 
 quotesRouter.post('/', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
@@ -1468,6 +1487,13 @@ quotesRouter.post('/', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'
   const customer = await prisma.customer.findUnique({ where: { id: parsed.data.customerId } });
   if (!customer) return res.status(404).json({ error: 'Customer not found' });
 
+  let assignee: { id: number } | null = null;
+  if (parsed.data.assignToId && parsed.data.assignToId !== req.user!.userId) {
+    if (req.user!.role !== 'SUPERVISOR' && req.user!.role !== 'ADMIN') return res.status(403).json({ error: 'Only a Supervisor can assign a quote to someone else' });
+    assignee = await findAssignee(parsed.data.assignToId);
+    if (!assignee) return res.status(400).json({ error: NOT_ASSIGNABLE });
+  }
+
   const quoteNo = `DRAFT-${Date.now()}`;
   const quote = await prisma.quote.create({
     data: {
@@ -1475,6 +1501,7 @@ quotesRouter.post('/', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'
       customerId: parsed.data.customerId,
       customerEnquiryNo: parsed.data.customerEnquiryNo || undefined,
       createdById: req.user!.userId,
+      assignedToId: assignee?.id,
       // Domestic (India) customers are always billed in INR, enforced on the Customer record
       // itself (see customers.ts) - so this is simply the customer's currency, whatever it is.
       currency: customer.currency,
@@ -1483,7 +1510,53 @@ quotesRouter.post('/', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'
       freightTerms: customer.freightTerms,
     },
   });
+  if (assignee) await notifyAssigned(quote, customer.name, assignee.id, req.user!.userId);
   res.status(201).json(quote);
+});
+
+// --- Handing a quote over (Supervisor/Admin) ---
+// Allowed at every stage, locked quotes included: it changes who looks after the quote, never its price.
+const NOT_ASSIGNABLE = 'A quote can only be assigned to an active Merchandiser or Senior Merchandiser';
+
+function findAssignee(userId: number) {
+  return prisma.user.findFirst({ where: { id: userId, active: true, role: { in: [...MERCHANDISING_ROLES] } }, select: { id: true, name: true } });
+}
+
+async function notifyAssigned(quote: { quoteNo: string }, customerName: string, userId: number, byId: number) {
+  const by = await prisma.user.findUnique({ where: { id: byId }, select: { name: true } });
+  await notifyUser(userId, 'Quote assigned to you', `Quote #${quote.quoteNo} for ${customerName} was assigned to you by ${by?.name ?? 'a Supervisor'}.`);
+}
+
+const assignSchema = z.object({ userId: z.number().int().positive() });
+
+quotesRouter.post('/:id/assign', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+  const parsed = assignSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
+  const quoteId = Number(req.params.id);
+  const { userId } = parsed.data;
+
+  const quote = await prisma.quote.findUnique({
+    where: { id: quoteId },
+    select: { quoteNo: true, createdById: true, assignedToId: true, customer: { select: { name: true } }, createdBy: { select: { ...ownerFields, active: true, role: true } }, assignedTo: { select: { ...ownerFields, active: true, role: true } } },
+  });
+  if (!quote) return res.status(404).json({ error: 'Not found' });
+  const before = ownerOf(quote);
+  if (before.id === userId) return res.status(409).json({ error: `This quote is already with ${before.name}` });
+
+  // Back to whoever created it is always possible, so a Supervisor can undo assigning their own quote.
+  const creator = quote.createdBy;
+  const backToCreator = creator.id === userId && creator.active && (creator.role === 'SUPERVISOR' || creator.role === 'ADMIN');
+  const target = backToCreator ? creator : await findAssignee(userId);
+  if (!target) return res.status(400).json({ error: NOT_ASSIGNABLE });
+
+  await prisma.quote.update({ where: { id: quoteId }, data: { assignedToId: target.id === quote.createdById ? null : target.id }, select: { id: true } });
+
+  const actorId = req.user!.userId;
+  if (target.id !== actorId) await notifyAssigned(quote, quote.customer.name, target.id, actorId);
+  if (before.id !== actorId && before.active) {
+    await notifyUser(before.id, 'Quote handed over', `Quote #${quote.quoteNo} for ${quote.customer.name} is now with ${target.name}.`);
+  }
+  res.json({ owner: { id: target.id, name: target.name } });
 });
 
 // Full copy of an existing quote (new quote number, DRAFT status, current user as owner) - a
@@ -1735,7 +1808,7 @@ async function assertEditableByOwner(quoteId: number, userId: number, roleAdminO
   if (!OWNER_EDITABLE_STATUSES.includes(quote.status) && !roleAdminOk) {
     return { ok: false, error: `Quote is ${quote.status}, cannot be edited by the merchandiser anymore`, status: 409 };
   }
-  if (quote.createdById !== userId && !roleAdminOk) {
+  if (ownerIdOf(quote) !== userId && !roleAdminOk) {
     return { ok: false, error: 'Not your quote', status: 403 };
   }
   return { ok: true, quote };
@@ -1803,6 +1876,7 @@ quotesRouter.post('/:id/lines', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR'
       },
       include: lineFull,
     });
+    await markEdited(quoteId);
 
     res.status(201).json({ line: sanitizeLineForRole(line, req.user!.role), warnings: result.warnings });
   } catch (err: any) {
@@ -1854,6 +1928,7 @@ quotesRouter.put('/:id/lines/:lineId', requireRole(...MERCHANDISING_ROLES, 'SUPE
       },
       include: lineFull,
     });
+    await markEdited(quoteId);
 
     res.json({ line: sanitizeLineForRole(line, req.user!.role), warnings: result.warnings });
   } catch (err: any) {
@@ -1877,6 +1952,7 @@ quotesRouter.delete('/:id/lines/:lineId', requireRole(...MERCHANDISING_ROLES, 'S
   await snapshotIfNeeded(quoteId, req.user!.userId);
 
   await prisma.quoteLine.delete({ where: { id: lineId } });
+  await markEdited(quoteId);
   res.status(204).send();
 });
 
@@ -1971,7 +2047,7 @@ quotesRouter.post('/:id/lines/:lineId/save-as-template', requireRole(...MERCHAND
   const line = await prisma.quoteLine.findUnique({
     where: { id: lineId },
     include: {
-      quote: { select: { customerId: true, createdById: true } },
+      quote: { select: { customerId: true, createdById: true, assignedToId: true } },
       segments: {
         orderBy: { sortOrder: 'asc' },
         include: {
@@ -2276,9 +2352,9 @@ quotesRouter.post('/:id/lines/:lineId/clear-margin-override', requireRole('SUPER
 
 quotesRouter.post('/:id/submit', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const quoteId = Number(req.params.id);
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { lines: true, createdBy: { select: { name: true, managerId: true } } } });
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { lines: true, createdBy: { select: ownerFields }, assignedTo: { select: ownerFields } } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
-  if (quote.createdById !== req.user!.userId) return res.status(403).json({ error: 'Not your quote' });
+  if (ownerIdOf(quote) !== req.user!.userId) return res.status(403).json({ error: 'Not your quote' });
   if (!OWNER_EDITABLE_STATUSES.includes(quote.status)) return res.status(409).json({ error: `Quote is already ${quote.status}` });
   if (quote.lines.length === 0) return res.status(422).json({ error: 'Add at least one line before submitting' });
 
@@ -2289,7 +2365,8 @@ quotesRouter.post('/:id/submit', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
     // Close the open correction round(s): the merchandiser has answered them.
     prisma.quoteReturn.updateMany({ where: { quoteId, resubmittedAt: null }, data: { resubmittedAt: now } }),
   ]);
-  const who = quote.createdBy.name;
+  const owner = ownerOf(quote);
+  const who = owner.name;
   await notifyRole(
     'SUPERVISOR',
     wasReturned ? 'Quote resubmitted after correction' : 'Quote pending approval',
@@ -2298,8 +2375,8 @@ quotesRouter.post('/:id/submit', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
       : `Quote #${quote.quoteNo} submitted by merchandiser for approval.`,
   );
   // Their manager (if any) is told too, so they can follow their team's quotes through.
-  if (quote.createdBy.managerId) {
-    await notifyUser(quote.createdBy.managerId, wasReturned ? 'Team quote resubmitted' : 'Team quote submitted', `Quote #${quote.quoteNo} from ${who} is ${wasReturned ? 'resubmitted' : 'submitted'} for approval.`);
+  if (owner.managerId) {
+    await notifyUser(owner.managerId, wasReturned ? 'Team quote resubmitted' : 'Team quote submitted', `Quote #${quote.quoteNo} from ${who} is ${wasReturned ? 'resubmitted' : 'submitted'} for approval.`);
   }
   res.json(updated);
 });
@@ -2316,9 +2393,10 @@ quotesRouter.post('/:id/return', requireRole('SENIOR_MERCHANDISER', 'SUPERVISOR'
   const parsed = returnSchema.safeParse(req.body ?? {});
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
 
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { createdBy: { select: { id: true, name: true, managerId: true } } } });
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { createdBy: { select: ownerFields }, assignedTo: { select: ownerFields } } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
-  if (req.user!.role === 'SENIOR_MERCHANDISER' && quote.createdBy.managerId !== req.user!.userId) {
+  const owner = ownerOf(quote);
+  if (req.user!.role === 'SENIOR_MERCHANDISER' && owner.managerId !== req.user!.userId) {
     return res.status(403).json({ error: "You can only send back quotes from your own team" });
   }
   if (quote.status !== 'PENDING_APPROVAL') return res.status(409).json({ error: `Quote is ${quote.status}, only a quote pending approval can be sent back` });
@@ -2331,14 +2409,14 @@ quotesRouter.post('/:id/return', requireRole('SENIOR_MERCHANDISER', 'SUPERVISOR'
   ]);
 
   const message = `Quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`;
-  await notifyUser(quote.createdById, 'Quote sent back for correction', message);
-  const managerId = quote.createdBy.managerId;
-  if (managerId && managerId !== req.user!.userId && managerId !== quote.createdById) {
-    await notifyUser(managerId, 'Team quote sent back', `${quote.createdBy.name}'s quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`);
+  await notifyUser(ownerIdOf(quote), 'Quote sent back for correction', message);
+  const managerId = owner.managerId;
+  if (managerId && managerId !== req.user!.userId && managerId !== owner.id) {
+    await notifyUser(managerId, 'Team quote sent back', `${owner.name}'s quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`);
   }
   // A manager's send-back takes the quote out of the Supervisor's queue - tell them why it moved.
   if (req.user!.role === 'SENIOR_MERCHANDISER') {
-    await notifyRole('SUPERVISOR', 'Quote sent back by manager', `Quote #${quote.quoteNo} (${quote.createdBy.name}) was sent back for correction by ${actor?.name ?? 'their manager'}. Remarks: ${remarks}`);
+    await notifyRole('SUPERVISOR', 'Quote sent back by manager', `Quote #${quote.quoteNo} (${owner.name}) was sent back for correction by ${actor?.name ?? 'their manager'}. Remarks: ${remarks}`);
   }
   res.json(updated);
 });
@@ -2357,7 +2435,7 @@ quotesRouter.post('/:id/approve', requireRole('SUPERVISOR', 'ADMIN'), async (req
     data: { status: 'APPROVED', approvedById: req.user!.userId, approvedAt: new Date(), quoteNo, remarks },
     select: quoteColumns,
   });
-  await notifyUser(quote.createdById, 'Quote approved', `Quote #${quoteNo} was approved.`);
+  await notifyUser(ownerIdOf(quote), 'Quote approved', `Quote #${quoteNo} was approved.`);
   await notifyRole('FINANCE_MANAGER', 'Quote approved', `Quote #${quoteNo} was approved and is pending conversion to order / CVN.`);
   res.json(updated);
 });
@@ -2374,7 +2452,7 @@ quotesRouter.post('/:id/reject', requireRole('SUPERVISOR', 'ADMIN'), async (req,
     data: { status: 'REJECTED', approvedById: req.user!.userId, approvedAt: new Date(), remarks },
     select: quoteColumns,
   });
-  await notifyUser(quote.createdById, 'Quote rejected', `Quote #${quote.quoteNo} was rejected.${remarks ? ` Reason: ${remarks}` : ''}`);
+  await notifyUser(ownerIdOf(quote), 'Quote rejected', `Quote #${quote.quoteNo} was rejected.${remarks ? ` Reason: ${remarks}` : ''}`);
   res.json(updated);
 });
 
@@ -2383,7 +2461,7 @@ quotesRouter.post('/:id/mark-sent', requireRole(...MERCHANDISING_ROLES, 'SUPERVI
   const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const isSupervisor = req.user!.role === 'SUPERVISOR' || req.user!.role === 'ADMIN';
-  if (quote.createdById !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
+  if (ownerIdOf(quote) !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
   if (quote.status !== 'APPROVED') return res.status(409).json({ error: 'Only approved quotes can be marked sent' });
   res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status: 'SENT', sentAt: new Date() }, select: quoteColumns }));
 });
@@ -2402,7 +2480,7 @@ quotesRouter.post('/:id/purchase-order', requireRole(...MERCHANDISING_ROLES, 'SU
   const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const isSupervisor = req.user!.role === 'SUPERVISOR' || req.user!.role === 'ADMIN';
-  if (quote.createdById !== req.user!.userId && !isSupervisor) {
+  if (ownerIdOf(quote) !== req.user!.userId && !isSupervisor) {
     return res.status(403).json({ error: 'Not your quote' });
   }
   if (quote.locked) {
@@ -2464,13 +2542,13 @@ quotesRouter.post('/:id/lock', requireRole('SUPERVISOR', 'FINANCE_MANAGER', 'ADM
     data: { locked: true, lockedAt: new Date(), lockedById: req.user!.userId, finalReferenceNo },
     select: quoteColumns,
   });
-  await notifyUser(quote.createdById, 'Quote locked & finalized', `Quote #${quote.quoteNo} finalized. Reference #: ${finalReferenceNo}.`);
+  await notifyUser(ownerIdOf(quote), 'Quote locked & finalized', `Quote #${quote.quoteNo} finalized. Reference #: ${finalReferenceNo}.`);
   res.json(updated);
 });
 
 quotesRouter.get('/:id/revisions', async (req, res) => {
   const quoteId = Number(req.params.id);
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { createdById: true } });
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { createdById: true, assignedToId: true } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const visErr = await visibilityError(quote, req.user!);
   if (visErr) return res.status(visErr.status).json({ error: visErr.error });
@@ -2505,8 +2583,8 @@ quotesRouter.post('/:id/status', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
   const isSupervisor = req.user!.role === 'SUPERVISOR' || req.user!.role === 'ADMIN';
   const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
-  if (quote.createdById !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
+  if (ownerIdOf(quote) !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
   if (quote.status !== 'SENT') return res.status(409).json({ error: 'Only a quote that has been sent to the customer can get an outcome' });
 
-  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status }, select: quoteColumns }));
+  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status, outcomeAt: new Date() }, select: quoteColumns }));
 });

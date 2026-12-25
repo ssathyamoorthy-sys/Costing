@@ -365,7 +365,10 @@ export interface Quote {
   customer: Customer;
   status: QuoteStatus;
   createdById: number;
-  createdBy?: { name: string; managerId?: number | null };
+  createdBy?: { name: string };
+  // Whose quote it is: whoever created it, until a Supervisor assigns it to someone else. This, not the
+  // creator, decides who may edit and submit it.
+  owner: { id: number; name: string; managerId: number | null };
   approvedBy?: { name: string } | null;
   // Every time a reviewer sent this quote back for correction, newest first.
   returns?: QuoteReturn[];
@@ -395,6 +398,7 @@ export interface Quote {
   submittedAt?: string | null;
   approvedAt?: string | null;
   createdAt: string;
+  updatedAt: string;
   lines: QuoteLine[];
 }
 

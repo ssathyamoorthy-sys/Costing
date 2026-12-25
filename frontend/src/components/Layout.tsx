@@ -3,6 +3,7 @@ import logo from '../assets/logo.png';
 import { Fragment, useEffect, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { api } from '../api';
+import { APP_NAME } from '../lib/appName';
 import { ROLE_LABELS, type Notification, type Role } from '../types';
 
 // Fired on window by anything that changes read state, so the unread badge below refreshes
@@ -88,7 +89,7 @@ export function Layout() {
   const { pathname } = useLocation();
   useEffect(() => {
     const page = NAV_SECTIONS.flatMap((s) => s.items).find((i) => (i.to === '/' ? pathname === '/' : pathname.startsWith(i.to)));
-    document.title = `${page?.label ?? 'Terry Towel Costing'}${page ? ' - Terry Towel Costing' : ''}`;
+    document.title = page ? `${page.label} - ${APP_NAME}` : APP_NAME;
   }, [pathname]);
 
   // The menu covers the page on a phone, so Escape closes it like any other overlay.
@@ -107,7 +108,7 @@ export function Layout() {
       <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="brand">
           <img src={logo} alt="Adwaith Lakshmi Industries" className="brand-logo" />
-          Terry Towel Costing
+          {APP_NAME}
         </div>
         <div className="dobby slim" aria-hidden="true" />
         <nav aria-label="Main">
@@ -146,7 +147,7 @@ export function Layout() {
             </svg>
             {unread > 0 && <span className="notif-dot" />}
           </button>
-          <span className="app-name">Terry Towel Costing</span>
+          <span className="app-name">{APP_NAME}</span>
           <span className="user-chip">{user.name}</span>
         </div>
         <div className="content">

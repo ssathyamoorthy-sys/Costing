@@ -9,7 +9,7 @@ export async function notifyUser(userId: number, type: string, message: string) 
 
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (user?.email) {
-    const sent = await sendMail(user.email, `[Terry Towel Costing] ${type}`, message);
+    const sent = await sendMail(user.email, `[Business Development - HTD] ${type}`, message);
     if (sent) {
       await prisma.notification.update({ where: { id: notification.id }, data: { emailSent: true } });
     }

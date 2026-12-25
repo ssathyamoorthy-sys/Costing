@@ -32,7 +32,7 @@ const STAGES: { label: string; status: string; tone: string }[] = [
 
 // What this person has to act on, most pressing first. Everything else is a click away in the list.
 function waitingFor(user: User, quotes: Quote[]): { title: string; empty: string; quotes: Quote[] } {
-  const mine = quotes.filter((q) => q.createdById === user.id);
+  const mine = quotes.filter((q) => q.owner.id === user.id);
   const by = (list: Quote[], ...statuses: string[]) => statuses.flatMap((s) => list.filter((q) => q.status === s).sort((a, b) => (a.submittedAt ?? a.createdAt).localeCompare(b.submittedAt ?? b.createdAt)));
   switch (user.role) {
     case 'SUPERVISOR':
@@ -42,7 +42,7 @@ function waitingFor(user: User, quotes: Quote[]): { title: string; empty: string
       return {
         title: 'Yours to act on, and your team waiting for approval',
         empty: 'Nothing is waiting on you or your team.',
-        quotes: [...by(mine, 'RETURNED', 'APPROVED', 'DRAFT'), ...by(quotes.filter((q) => q.createdById !== user.id), 'PENDING_APPROVAL')],
+        quotes: [...by(mine, 'RETURNED', 'APPROVED', 'DRAFT'), ...by(quotes.filter((q) => q.owner.id !== user.id), 'PENDING_APPROVAL')],
       };
     case 'FINANCE_MANAGER':
       return {
@@ -127,7 +127,7 @@ function QuotesDashboard({ user }: { user: User }) {
                       </Link>
                     </td>
                     <td>{q.customer?.name}</td>
-                    <td>{canReview ? q.createdBy?.name : <StatusBadge status={q.status} />}</td>
+                    <td>{canReview ? q.owner.name : <StatusBadge status={q.status} />}</td>
                     <td className="right mono">{quoteValue(q) ? money(quoteValue(q), q.currency) : 'Not priced'}</td>
                     <td className="right muted">{daysAgo(q.submittedAt ?? q.createdAt)}</td>
                   </tr>

@@ -27,6 +27,7 @@ import { isGarmentSize, sizeLabel2 } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { AiExtractModal } from '../components/AiExtractModal';
+import { AssignQuoteModal } from '../components/AssignQuote';
 import { DesignPicker } from '../components/DesignPicker';
 import { GreigeScenarioPanel } from '../components/GreigeScenarioPanel';
 import { Modal } from '../components/Modal';
@@ -345,6 +346,7 @@ export function QuoteDetailPage() {
   const [showTermsEditor, setShowTermsEditor] = useState(false);
   const [termsForm, setTermsForm] = useState({ marginPct: '', commissionPct: '', wcInterestPct: '', lcInterestPct: '' });
 
+  const [assigning, setAssigning] = useState(false);
   const [editingEnquiryNo, setEditingEnquiryNo] = useState(false);
   const [enquiryNoInput, setEnquiryNoInput] = useState('');
 
@@ -561,7 +563,7 @@ export function QuoteDetailPage() {
 
   if (!quote) return error ? <Alert type="error">{error}</Alert> : <p className="muted">Loading...</p>;
 
-  const isOwner = quote.createdById === user?.id;
+  const isOwner = quote.owner.id === user?.id;
   const isMerchandiser = user?.role === 'MERCHANDISER' || user?.role === 'SENIOR_MERCHANDISER' || user?.role === 'ADMIN';
   const isSupervisor = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
   // Finance Manager only ever reviews (full cost/margin visibility, same as Supervisor) and
@@ -593,7 +595,7 @@ export function QuoteDetailPage() {
   // Merchandiser whose team the quote's owner is on - a manager's review before it reaches approval.
   const canSendBack =
     quote.status === 'PENDING_APPROVAL' &&
-    (isSupervisor || (user?.role === 'SENIOR_MERCHANDISER' && quote.createdBy?.managerId === user.id));
+    (isSupervisor || (user?.role === 'SENIOR_MERCHANDISER' && quote.owner.managerId === user.id));
   const latestReturn = quote.returns?.[0];
   const canMarkSent = quote.status === 'APPROVED' && ((isOwner && isMerchandiser) || isSupervisor);
   const seesCosts = isSupervisor || isFinanceManager;
@@ -1163,7 +1165,7 @@ export function QuoteDetailPage() {
   function sendBackQuote() {
     setPromptDialog({
       title: 'Send back for correction',
-      message: `Tell ${quote!.createdBy?.name ?? 'the merchandiser'} what to correct. They can then edit the quote and submit it again.`,
+      message: `Tell ${quote!.owner.name} what to correct. They can then edit the quote and submit it again.`,
       multiline: true,
       required: true,
       submitLabel: 'Send back',
@@ -2286,7 +2288,7 @@ export function QuoteDetailPage() {
         <Alert type="warning">
           <strong>Sent back for correction</strong> by {latestReturn.returnedBy.name} on {dateTime(latestReturn.returnedAt)}:
           <div style={{ margin: '6px 0', whiteSpace: 'pre-wrap' }}>&ldquo;{latestReturn.remarks}&rdquo;</div>
-          {ownerCanEdit ? 'Make the corrections below, then press "Resubmit for approval".' : `Waiting for ${quote.createdBy?.name ?? 'the merchandiser'} to correct it and resubmit.`}
+          {ownerCanEdit ? 'Make the corrections below, then press "Resubmit for approval".' : `Waiting for ${quote.owner.name} to correct it and resubmit.`}
         </Alert>
       )}
       {costDrift?.hasChanged && !costDriftDismissed && (
@@ -2304,6 +2306,7 @@ export function QuoteDetailPage() {
           {costDriftExpanded && <div style={{ marginTop: 10 }}>{renderCostDriftLines()}</div>}
         </Alert>
       )}
+      {assigning && <AssignQuoteModal quote={quote} onClose={() => setAssigning(false)} onAssigned={load} />}
       {costDriftModalOpen && canEditLines && costDrift?.hasChanged && (
         <Modal title="Costs have changed since this quote was priced" onClose={() => setCostDriftModalOpen(false)} error={error}>
           <p style={{ marginTop: 0 }}>
@@ -2380,7 +2383,16 @@ export function QuoteDetailPage() {
               </button>
             )}
           </Fact>
+          <Fact label="Assigned to">
+            {quote.owner.name}{' '}
+            {isSupervisor && (
+              <button className="link" aria-label="Assign this quote to someone else" onClick={() => setAssigning(true)}>
+                Change
+              </button>
+            )}
+          </Fact>
           <Fact label="Created by">{quote.createdBy?.name}</Fact>
+          <Fact label="Last edited">{dateTime(quote.updatedAt)}</Fact>
           {shortQuoteNo(quote.quoteNo) !== quote.quoteNo && <Fact label="Temporary number">{quote.quoteNo}</Fact>}
           <Fact label="Purchase order">
             {quote.purchaseOrderFileName ? (

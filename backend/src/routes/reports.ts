@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { dayRange } from '../lib/dates';
 import { itemSizeText } from '../lib/itemSize';
+import { ownedBy, ownerOf } from '../lib/quoteOwner';
 import type { CostingBreakup } from '../costing/engine';
 
 export const reportsRouter = Router();
@@ -14,6 +15,7 @@ const LOST_STATUSES = ['LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
 const quoteFull = {
   customer: { select: { id: true, name: true, region: true, currency: true } },
   createdBy: { select: { id: true, name: true } },
+  assignedTo: { select: { id: true, name: true } },
   lines: {
     include: {
       segments: {
@@ -71,7 +73,7 @@ reportsRouter.get('/pipeline-summary', async (req, res) => {
     where: {
       createdAt: dayRange(from, to),
       customerId: customerId ? Number(customerId) : undefined,
-      createdById: merchandiserId ? Number(merchandiserId) : undefined,
+      ...(merchandiserId ? ownedBy([Number(merchandiserId)]) : {}),
     },
     include: quoteFull,
   });
@@ -91,7 +93,7 @@ reportsRouter.get('/pipeline-summary', async (req, res) => {
 reportsRouter.get('/win-loss', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { in: ['CONVERTED_TO_ORDER', ...LOST_STATUSES] }, updatedAt: dayRange(from, to) },
+    where: { status: { in: ['CONVERTED_TO_ORDER', ...LOST_STATUSES] }, outcomeAt: dayRange(from, to) },
     include: quoteFull,
   });
 
@@ -317,10 +319,11 @@ reportsRouter.get('/approval-turnaround', async (_req, res) => {
   for (const q of quotes) {
     if (!q.submittedAt || !q.approvedAt) continue;
     const hours = (q.approvedAt.getTime() - q.submittedAt.getTime()) / 3600000;
-    const row = rows.get(q.createdById) ?? { merchandiserId: q.createdById, merchandiserName: q.createdBy.name, count: 0, totalHours: 0 };
+    const owner = ownerOf(q);
+    const row = rows.get(owner.id) ?? { merchandiserId: owner.id, merchandiserName: owner.name, count: 0, totalHours: 0 };
     row.count += 1;
     row.totalHours += hours;
-    rows.set(q.createdById, row);
+    rows.set(owner.id, row);
   }
   res.json(
     Array.from(rows.values())

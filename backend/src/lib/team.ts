@@ -3,8 +3,8 @@ import type { Role } from './auth';
 
 // Org structure for merchandising: a SENIOR_MERCHANDISER (a manager) has a small team of
 // MERCHANDISERs (User.managerId points at the manager). The manager can see - read-only - every
-// quote their team creates, and send a team member's pending quote back for correction; they
-// can't edit it, submit it or approve it, so ownership of the work stays with whoever created it.
+// quote belonging to their team, and send a team member's pending quote back for correction; they
+// can't edit it, submit it or approve it, so the work stays with its owner (see quoteOwner.ts).
 //
 // Both roles can quote (create, edit and submit their own quotes), so every gate that used to
 // say 'MERCHANDISER' admits both. Anything NOT listed here - cost breakups, rates, margins - is

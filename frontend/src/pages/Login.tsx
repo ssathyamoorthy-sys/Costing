@@ -4,6 +4,7 @@ import { errorMessage } from '../api';
 import logo from '../assets/logo.png';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
+import { APP_NAME } from '../lib/appName';
 
 export function Login() {
   const { user, loading, signedOut, login } = useAuth();
@@ -33,8 +34,7 @@ export function Login() {
     <div className="login-page">
       <div className="login-towel">
         <div className="name">
-          <h1>Terry Towel Costing</h1>
-          <p>Yarn to quoted price, for every towel and bathrobe we make.</p>
+          <h1>{APP_NAME}</h1>
         </div>
         <div className="dobby" aria-hidden="true" />
         <div className="hem" aria-hidden="true" />

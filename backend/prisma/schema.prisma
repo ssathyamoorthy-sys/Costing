@@ -37,6 +37,7 @@ model User {
   materialOverrides  QuoteLineSegmentMaterialOverride[]
   exchangeRates      ExchangeRate[]
   createdQuotes      Quote[]                     @relation("CreatedQuotes")
+  assignedQuotes     Quote[]                     @relation("AssignedQuotes")
   approvedQuotes      Quote[]                    @relation("ApprovedQuotes")
   lockedQuotes        Quote[]                    @relation("LockedQuotes")
   uploadedPurchaseOrders Quote[]                 @relation("UploadedPurchaseOrders")
@@ -266,6 +267,10 @@ model Quote {
   status        String      @default("DRAFT")
   createdById   Int
   createdBy     User        @relation("CreatedQuotes", fields: [createdById], references: [id])
+  // Who a Supervisor handed this quote to. Null = still with whoever created it. Always read through
+  // lib/quoteOwner.ts, never createdById alone, to decide whose quote it is.
+  assignedToId  Int?
+  assignedTo    User?       @relation("AssignedQuotes", fields: [assignedToId], references: [id])
   approvedById  Int?
   approvedBy    User?       @relation("ApprovedQuotes", fields: [approvedById], references: [id])
   approvedAt    DateTime?
@@ -273,6 +278,7 @@ model Quote {
   // enters that stage.
   submittedAt   DateTime?
   sentAt        DateTime?
+  outcomeAt     DateTime?   // won or lost
   remarks       String?
   validityDate  DateTime?
   paymentTerms  String?
@@ -328,6 +334,8 @@ model Quote {
 
   version       Int         @default(1)
   createdAt     DateTime    @default(now())
+  // Shown as "Last edited". Saving the quote itself moves it on; a change to one of its sets doesn't
+  // touch this row, so those call markEdited() in routes/quotes.ts.
   updatedAt     DateTime    @updatedAt
 
   lines     QuoteLine[]

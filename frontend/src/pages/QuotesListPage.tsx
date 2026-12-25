@@ -9,11 +9,12 @@ import { AiExtractModal } from '../components/AiExtractModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { SortableTh } from '../components/SortableTh';
 import { StatusBadge } from '../components/StatusBadge';
-import { date, money } from '../lib/format';
+import { date, dateTime, money } from '../lib/format';
 import { QUOTE_STATUSES, quoteValue, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
 import { useRecentItems } from '../hooks/useRecentItems';
-import { useSortableTable } from '../hooks/useSortableTable';
+import { useSortableTable, type SortDir } from '../hooks/useSortableTable';
 import { Field } from '../components/Field';
+import { AssigneeField } from '../components/AssignQuote';
 
 const PAGE_SIZE = 20;
 
@@ -40,6 +41,7 @@ export function QuotesListPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerId, setCustomerId] = useState<number | ''>('');
   const [customerEnquiryNo, setCustomerEnquiryNo] = useState('');
+  const [assignToId, setAssignToId] = useState<number | ''>('');
   const [showAiExtract, setShowAiExtract] = useState(false);
   const [pendingAiExtraction, setPendingAiExtraction] = useState<ExtractionResult | null>(null);
   const [recentCustomers, pushRecentCustomer] = useRecentItems('customer');
@@ -47,12 +49,13 @@ export function QuotesListPage() {
   const [newError, setNewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Filters and page live in the address, so coming back from a quote finds the list as it was left, and
+  // Filters, sorting and page live in the address, so coming back from a quote finds the list as it was left, and
   // the dashboard can link straight to "pending approval".
   const [params, setParams] = useSearchParams();
   const filterText = params.get('q') ?? '';
   const filterStatus = params.get('status') ?? '';
   const filterOwner = params.get('by') ?? '';
+  const [sortParam, dirParam] = (params.get('sort') || 'created.desc').split('.');
   const page = Math.max(1, Number(params.get('page')) || 1);
   function setParam(changes: Record<string, string>) {
     setParams(
@@ -91,6 +94,7 @@ export function QuotesListPage() {
     setCustomerEnquiryNo('');
     setPendingAiExtraction(null);
     setCustomerId('');
+    setAssignToId('');
     setShowNew(true);
   }
 
@@ -100,6 +104,7 @@ export function QuotesListPage() {
     loadCustomers();
     setCustomerEnquiryNo('');
     setCustomerId(result.customer?.matchedId ?? '');
+    setAssignToId('');
     setShowNew(true);
   }
 
@@ -108,7 +113,7 @@ export function QuotesListPage() {
     setCreating(true);
     setNewError(null);
     try {
-      const q = await api.post<Quote>('/quotes', { customerId, customerEnquiryNo: customerEnquiryNo || undefined });
+      const q = await api.post<Quote>('/quotes', { customerId, customerEnquiryNo: customerEnquiryNo || undefined, assignToId: assignToId || undefined });
       pushRecentCustomer(customerId);
       navigate(`/quotes/${q.id}`, { state: pendingAiExtraction ? { aiExtraction: pendingAiExtraction } : undefined });
     } catch (e) {
@@ -117,19 +122,20 @@ export function QuotesListPage() {
     }
   }
 
-  const canCreate = isMerchandisingRole(user?.role) || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const canAssign = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const canCreate = isMerchandisingRole(user?.role) || canAssign;
 
   // Everyone but a plain Merchandiser (who only ever sees their own) can see several people's
   // quotes - a Senior Merchandiser their team's, Supervisor/Admin/Finance everyone's - so offer a
   // "whose" filter built from the quotes actually loaded.
-  const owners = Array.from(new Map(quotes.map((q) => [q.createdById, q.createdBy?.name ?? `User ${q.createdById}`])).entries()).sort((a, b) => a[1].localeCompare(b[1]));
+  const owners = Array.from(new Map(quotes.map((q) => [q.owner.id, q.owner.name])).entries()).sort((a, b) => a[1].localeCompare(b[1]));
   const showOwnerFilter = user?.role !== 'MERCHANDISER' && owners.length > 1;
   // Quotes sent back to this user for correction - surfaced as a banner so they aren't missed.
-  const myReturnedCount = quotes.filter((q) => q.status === 'RETURNED' && q.createdById === user?.id).length;
+  const myReturnedCount = quotes.filter((q) => q.status === 'RETURNED' && q.owner.id === user?.id).length;
 
   const filteredQuotes = quotes.filter((q) => {
     if (filterStatus && q.status !== filterStatus) return false;
-    if (filterOwner && String(q.createdById) !== filterOwner) return false;
+    if (filterOwner && String(q.owner.id) !== filterOwner) return false;
     if (!filterText.trim()) return true;
     const needle = filterText.trim().toLowerCase();
     return (
@@ -150,12 +156,17 @@ export function QuotesListPage() {
       status: (q) => QUOTE_STATUSES.indexOf(q.status),
       cvn: (q) => q.finalReferenceNo ?? '',
       lines: (q) => q.lines.length,
-      createdBy: (q) => q.createdBy?.name ?? '',
+      owner: (q) => q.owner.name,
       created: (q) => q.createdAt,
+      edited: (q) => q.updatedAt,
     },
-    'created',
-    'desc',
+    sortParam,
+    dirParam === 'asc' ? 'asc' : 'desc',
   );
+  function sortBy(key: string, first: SortDir = 'asc') {
+    setParam({ sort: `${key}.${toggleSort(key, first)}` });
+  }
+  const newestFirst = (key: string) => sortBy(key, 'desc');
   const totalPages = Math.max(1, Math.ceil(sortedQuotes.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedQuotes = sortedQuotes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -199,8 +210,8 @@ export function QuotesListPage() {
           ))}
         </select>
         {showOwnerFilter && (
-          <select value={filterOwner} onChange={(e) => setParam({ by: e.target.value })} aria-label="Created by">
-            <option value="">{user?.role === 'SENIOR_MERCHANDISER' ? 'Me and my team' : 'All creators'}</option>
+          <select value={filterOwner} onChange={(e) => setParam({ by: e.target.value })} aria-label="Assigned to">
+            <option value="">{user?.role === 'SENIOR_MERCHANDISER' ? 'Me and my team' : 'Everyone'}</option>
             {owners.map(([id, name]) => (
               <option key={id} value={String(id)}>
                 {name}
@@ -219,21 +230,22 @@ export function QuotesListPage() {
         <table>
           <thead>
             <tr>
-              <SortableTh label="Quote" sortKey="quoteNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Customer" sortKey="customer" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Enquiry no." sortKey="customerEnquiryNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Sets" sortKey="lines" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="CVN" sortKey="cvn" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Created by" sortKey="createdBy" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Created" sortKey="created" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Quote" sortKey="quoteNo" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Customer" sortKey="customer" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Enquiry no." sortKey="customerEnquiryNo" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Sets" sortKey="lines" activeKey={sortKey} dir={sortDir} onSort={sortBy} className="right" />
+              <SortableTh label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={sortBy} className="right" />
+              <SortableTh label="CVN" sortKey="cvn" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Assigned to" sortKey="owner" activeKey={sortKey} dir={sortDir} onSort={sortBy} />
+              <SortableTh label="Created" sortKey="created" activeKey={sortKey} dir={sortDir} onSort={newestFirst} />
+              <SortableTh label="Last edited" sortKey="edited" activeKey={sortKey} dir={sortDir} onSort={newestFirst} />
             </tr>
           </thead>
           <tbody>
             {pagedQuotes.map((q) => (
               <tr key={q.id} className="clickable" onClick={() => navigate(`/quotes/${q.id}`)}>
-                <td>
+                <td style={{ whiteSpace: 'nowrap' }}>
                   <Link to={`/quotes/${q.id}`} title={q.quoteNo} onClick={(e) => e.stopPropagation()}>
                     {shortQuoteNo(q.quoteNo)}
                   </Link>
@@ -246,13 +258,14 @@ export function QuotesListPage() {
                 <td className="right">{q.lines.length}</td>
                 <td className="right mono">{quoteValue(q) ? money(quoteValue(q), q.currency) : '-'}</td>
                 <td className="mono muted">{q.finalReferenceNo || '-'}</td>
-                <td className="muted">{q.createdBy?.name}</td>
+                <td className="muted">{q.owner.name}</td>
                 <td className="muted mono">{date(q.createdAt)}</td>
+                <td className="muted mono">{dateTime(q.updatedAt)}</td>
               </tr>
             ))}
             {pagedQuotes.length === 0 && (
               <tr>
-                <td className="empty" colSpan={9}>
+                <td className="empty" colSpan={10}>
                   {quotes.length > 0
                     ? 'No quotes match these filters.'
                     : canCreate
@@ -316,6 +329,7 @@ export function QuotesListPage() {
                 placeholder="their RFQ / reference number"
               />
             </Field>
+            {canAssign && <AssigneeField value={assignToId} onChange={setAssignToId} none="Me" onError={setNewError} />}
             {customerId && (
               <p className="muted" style={{ gridColumn: '1 / -1', margin: 0 }}>
                 This quote will be priced in{' '}

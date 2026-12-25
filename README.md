@@ -108,6 +108,11 @@ you're done. No separate frontend server needed.
   Designer adds new designs (always Drafts - an Excel import can add designs but
   skips codes already in the library) and adds photos to a Draft; a merchandiser
   builds catalogues but, once saved, cannot change or delete them.
+- **Assigning a quote**: a Supervisor or Admin can hand any quote to an active
+  Merchandiser or Senior Merchandiser ("Change" next to "Assigned to" on the
+  quote, or "Assign to" when creating one). That person then edits, submits
+  and is notified about it, and their manager sees it; the merchandiser it was
+  with no longer does. "Created by" stays as a record.
 - **Teams and send-back**: a Senior Merchandiser manages up to 3
   merchandisers and sees their quotes (read-only); a Supervisor - or the
   owner's manager - can send a pending quote back for correction with remarks
