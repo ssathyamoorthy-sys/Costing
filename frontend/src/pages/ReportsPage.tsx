@@ -192,7 +192,7 @@ function MarginProfitabilityReport() {
         { key: 'itemCount', label: 'Items', kind: 'count', value: (r) => r.itemCount },
         { key: 'avgMarginPct', label: 'Average margin', kind: 'percent', value: (r) => r.avgMarginPct },
         { key: 'inclDbk', label: 'Average margin with DBK', kind: 'percent', value: (r) => r.avgEffectiveMarginPctInclDbk },
-        { key: 'totalProfit', label: 'Total profit (incl. commission and DBK)', kind: 'money', value: (r) => r.totalProfit },
+        { key: 'totalProfit', label: 'Total profit (after commission, with DBK)', kind: 'money', value: (r) => r.totalProfit },
       ]}
     />
   );

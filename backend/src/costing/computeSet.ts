@@ -247,6 +247,17 @@ function describeScenarioRuleMatch(match: ScenarioRuleMatch, productCode: string
   return `Rule '${rule.name}' matched segment '${productCode}' (${fieldLabel} ${rule.conditionOperator} ${rule.conditionValue}): ${actionLabel}.`;
 }
 
+/** Adds the Duty Drawback / ROSCTL-RoDTEP incentive to a priced item. An internal profit figure only, never
+ * part of the price quoted to the customer (ratePerKg/ratePerPiece are untouched) - see profitPerPiece. */
+function withIncentive(breakup: CostingBreakup, by: { hsnCode: string | null; totalIncentivePct: number; marginPct: number }): CostingBreakup {
+  return {
+    ...breakup,
+    ...by,
+    dbkProfitPerKgInr: by.totalIncentivePct * breakup.finalPricePerKgInr,
+    effectiveMarginPctInclDbk: by.marginPct + by.totalIncentivePct,
+  };
+}
+
 /**
  * Costs every item in every segment of a "Set" (a quote line). Each segment shares one
  * yarn recipe (with segment-level raw-material overrides) and one Product's process
@@ -485,32 +496,11 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
         exchangeRates,
       };
 
-      // Duty Drawback / RoDTEP - an internal profit metric only, never added to the price
-      // quoted to the customer (ratePerKg/ratePerPiece above are untouched).
-      const profitPerKgInr = breakup.finalPricePerKgInr - breakup.subtotalBeforeMargin;
-      const dbkProfitPerKgInr = totalIncentivePct * breakup.finalPricePerKgInr;
-      const profitInclDbkPerKgInr = profitPerKgInr + dbkProfitPerKgInr;
-      const profitInclDbk: Record<string, number> = {};
-      for (const [currency, rateToInr] of Object.entries(exchangeRates)) {
-        const perKg = currency === 'INR' ? profitInclDbkPerKgInr : profitInclDbkPerKgInr / rateToInr;
-        profitInclDbk[currency] = (perKg * breakup.pieceWeightGrams) / 1000;
-      }
-
       return {
         ...itemInput,
         pieceWeightGrams: breakup.pieceWeightGrams,
         qtyKg: breakup.qtyKg,
-        breakup: {
-          ...breakup,
-          hsnCode,
-          totalIncentivePct,
-          profitPerKgInr,
-          dbkProfitPerKgInr,
-          profitInclDbkPerKgInr,
-          profitInclDbk,
-          marginPct,
-          effectiveMarginPctInclDbk: marginPct + totalIncentivePct,
-        },
+        breakup: withIncentive(breakup, { hsnCode, totalIncentivePct, marginPct }),
         resolvedInputs,
       };
     };
@@ -663,30 +653,11 @@ export async function buildComputedItemFromResolvedInputs(params: {
     exchangeRates: resolvedInputs.exchangeRates,
   }));
 
-  const profitPerKgInr = breakup.finalPricePerKgInr - breakup.subtotalBeforeMargin;
-  const dbkProfitPerKgInr = totalIncentivePct * breakup.finalPricePerKgInr;
-  const profitInclDbkPerKgInr = profitPerKgInr + dbkProfitPerKgInr;
-  const profitInclDbk: Record<string, number> = {};
-  for (const [currency, rateToInr] of Object.entries(resolvedInputs.exchangeRates)) {
-    const perKg = currency === 'INR' ? profitInclDbkPerKgInr : profitInclDbkPerKgInr / rateToInr;
-    profitInclDbk[currency] = (perKg * breakup.pieceWeightGrams) / 1000;
-  }
-
   return {
     ...itemInput,
     pieceWeightGrams: breakup.pieceWeightGrams,
     qtyKg: breakup.qtyKg,
-    breakup: {
-      ...breakup,
-      hsnCode,
-      totalIncentivePct,
-      profitPerKgInr,
-      dbkProfitPerKgInr,
-      profitInclDbkPerKgInr,
-      profitInclDbk,
-      marginPct,
-      effectiveMarginPctInclDbk: marginPct + totalIncentivePct,
-    },
+    breakup: withIncentive(breakup, { hsnCode, totalIncentivePct, marginPct }),
     resolvedInputs,
   };
 }

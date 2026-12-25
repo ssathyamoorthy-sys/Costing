@@ -59,6 +59,10 @@ function FieldError({ show, message }: { show: boolean; message: string }) {
   return <div className="field-error">{message}</div>;
 }
 
+/** The margin and the export incentive are both shares of the price, so this share of it is the profit left
+ * after cost and commission. Same rule as profitPerPiece() on the server. */
+const marginWithDbk = (b: CostingBreakup) => b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0;
+
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
@@ -1644,10 +1648,10 @@ export function QuoteDetailPage() {
               {[
                 ['Rate per kg', money(b.ratePerKg?.[currency], currency)],
                 ['Margin', pct(b.marginPct ?? 0)],
-                ['Margin incl. DBK + ROSCTL/RODEP', pct(b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0)],
+                ['Margin incl. DBK + ROSCTL/RODEP', pct(marginWithDbk(b))],
                 [bought ? 'Purchased material per kg' : 'Yarn cost per kg (BOM)', money(b.yarnCostPerKg, 'INR')],
                 ['Total loss', pct(b.bomMultiplier ? 1 - 1 / b.bomMultiplier : 0)],
-                ['Total profit per piece (incl. commission and DBK)', money(b.profitInclDbk?.[currency], currency, 4)],
+                ['Total profit per piece (after commission, with DBK)', money(marginWithDbk(b) * (b.ratePerPiece?.[currency] ?? 0), currency, 4)],
               ].map(([label, value]) => (
                 <div className="stat-tile" key={label}>
                   <div className="stat-label">{label}</div>

@@ -132,16 +132,25 @@ export interface CostingBreakup {
   // function). Never changes ratePerKg/ratePerPiece, the price actually quoted.
   hsnCode?: string | null;
   totalIncentivePct?: number;
-  profitPerKgInr?: number; // finalPricePerKgInr - subtotalBeforeMargin (true grossed-up profit)
   dbkProfitPerKgInr?: number; // totalIncentivePct * finalPricePerKgInr
-  profitInclDbkPerKgInr?: number;
-  profitInclDbk?: Record<string, number>; // per currency, per piece - profit + DBK incentive
 
   // The plain margin used to price this item, and that margin plus the DBK/ROSCTL
   // incentive - a display-only figure showing the effective margin once the export
   // incentive is folded in. Never fed back into the pricing formula above.
   marginPct?: number;
   effectiveMarginPctInclDbk?: number;
+}
+
+/**
+ * What one piece earns, in the given currency: price - cost - agent's commission + DBK/ROSCTL incentive.
+ * The price is cost / (1 - (margin% + commission%)), so margin and commission are both shares of the
+ * price and what is left after cost and commission is exactly margin% of it.
+ *
+ * Worked out when shown, never read from storage: breakups saved before this rule hold a "profitInclDbk"
+ * that counted the commission as profit.
+ */
+export function profitPerPiece(b: CostingBreakup, currency: string): number {
+  return (b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0) * (b.ratePerPiece[currency] ?? 0);
 }
 
 const pct = (v: number) => v; // fractions are already 0-1, kept as a named no-op for clarity at call sites

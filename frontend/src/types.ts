@@ -225,10 +225,7 @@ export interface CostingBreakup {
 
   hsnCode?: string | null;
   totalIncentivePct?: number;
-  profitPerKgInr?: number;
   dbkProfitPerKgInr?: number;
-  profitInclDbkPerKgInr?: number;
-  profitInclDbk?: Record<string, number>;
   marginPct?: number;
   effectiveMarginPctInclDbk?: number;
 }

@@ -4,7 +4,7 @@ import { requireAuth, requireRole } from '../middleware/auth';
 import { dayRange } from '../lib/dates';
 import { itemSizeText } from '../lib/itemSize';
 import { ownedBy, ownerOf } from '../lib/quoteOwner';
-import type { CostingBreakup } from '../costing/engine';
+import { profitPerPiece, type CostingBreakup } from '../costing/engine';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
@@ -199,7 +199,7 @@ reportsRouter.get('/margin-profitability', async (req, res) => {
           row.itemCount += 1;
           row.marginPctSum += b.marginPct;
           row.effMarginPctSum += b.effectiveMarginPctInclDbk ?? b.marginPct;
-          row.totalProfit += (b.profitInclDbk?.[q.currency] ?? 0) * item.qtyPerSet * line.qtySets;
+          row.totalProfit += profitPerPiece(b, q.currency) * item.qtyPerSet * line.qtySets;
           rows.set(key, row);
         }
       }

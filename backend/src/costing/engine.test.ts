@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeCosting, validateMixing } from './engine';
+import { computeCosting, profitPerPiece, validateMixing } from './engine';
 
 // Fixture reverse-engineered directly from "Price Working .xlsx", sheet "70X140"
 // (PDD / White, Bath Towel, 70x140cm, GSM 550). Expected values below are the
@@ -261,5 +261,35 @@ describe('computeCosting - rejects inputs that would divide by zero', () => {
 
   it('does not throw for loss %/margin+commission safely under 100%', () => {
     expect(() => computeCosting(fixture70x140)).not.toThrow();
+  });
+});
+
+describe('profitPerPiece', () => {
+  const price = (over: object) => computeCosting({ ...fixture70x140, ...over });
+  const perPiece = (inr: number, grams: number, fx: number) => (inr * grams) / 1000 / fx;
+
+  it('is price less cost less the agent\'s commission', () => {
+    const b = { ...price({ marginPct: 0.1, commissionPct: 0.05 }), marginPct: 0.1, effectiveMarginPctInclDbk: 0.1 };
+    const left = b.finalPricePerKgInr - b.subtotalBeforeMargin - 0.05 * b.finalPricePerKgInr;
+    expect(profitPerPiece(b, 'GBP')).toBeCloseTo(perPiece(left, b.pieceWeightGrams, 110), 10);
+    expect(profitPerPiece(b, 'INR')).toBeCloseTo(perPiece(left, b.pieceWeightGrams, 1), 8);
+  });
+
+  it('shows the loss when a negative margin is covered only by the commission', () => {
+    const b = { ...price({ marginPct: -0.03, commissionPct: 0.03 }), marginPct: -0.03 };
+    expect(b.finalPricePerKgInr).toBeCloseTo(b.subtotalBeforeMargin, 8); // the case that used to read as zero
+    expect(profitPerPiece(b, 'GBP')).toBeCloseTo(-0.03 * b.ratePerPiece.GBP, 12);
+    expect(profitPerPiece(b, 'GBP')).toBeLessThan(0);
+  });
+
+  it('adds the export incentive, a share of the price', () => {
+    const b = { ...price({ marginPct: 0.1 }), marginPct: 0.1, effectiveMarginPctInclDbk: 0.1 + 0.05 };
+    expect(profitPerPiece(b, 'USD')).toBeCloseTo(0.15 * b.ratePerPiece.USD, 12);
+  });
+
+  it('ignores the figure stored by earlier versions, and an item that was never priced in that currency', () => {
+    const b = { ...price({}), marginPct: -0.03, profitInclDbk: { GBP: 0 } };
+    expect(profitPerPiece(b, 'GBP')).toBeLessThan(0);
+    expect(profitPerPiece(b, 'EUR')).toBeCloseTo(0, 12);
   });
 });
