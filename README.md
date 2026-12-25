@@ -98,7 +98,13 @@ you're done. No separate frontend server needed.
   GSM). Photos are shrunk in the browser and stored **inside the database**, so
   the DB file (and each nightly backup of it) grows with the library - see
   `backend/scripts/backup-db.js` to adjust how many backups are kept. The
-  Designer account is not seeded: create it under User Rights.
+  Designer account is not seeded: create it under User Rights. Towels are sized
+  by width x length; a bathrobe (item type Bathrobe, or - with no item type
+  linked - a "robe" category) is sized by **size name and GSM** only, as length
+  and width don't apply to a garment (Excel: `S@400, M@400, XL@420`). A
+  Supervisor or Admin can edit and delete any design (one at a time, or tick
+  several for a bulk delete) and edit or delete any catalogue; the Designer adds
+  and edits designs, and a merchandiser changes only their own catalogues.
 - **Teams and send-back**: a Senior Merchandiser manages up to 3
   merchandisers and sees their quotes (read-only); a Supervisor - or the
   owner's manager - can send a pending quote back for correction with remarks

@@ -199,7 +199,7 @@ cataloguesRouter.get('/:id/pdf', async (req, res) => {
       certifications: d.certifications,
       moqPcs: d.moqPcs,
       leadTimeDays: d.leadTimeDays,
-      sizes: d.sizes.map((s) => ({ widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm })),
+      sizes: d.sizes.map((s) => ({ label: s.label, widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm })),
       colorways,
       photo,
     });

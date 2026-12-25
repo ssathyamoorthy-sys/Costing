@@ -1,6 +1,6 @@
 import PDFDocument from 'pdfkit';
 import path from 'path';
-import { distinctGsm, type CatalogueField, type CatalogueLayout, type Colorway, type SizeSpec } from '../lib/designSpec';
+import { distinctGsm, sizeText, type CatalogueField, type CatalogueLayout, type Colorway, type SizeSpec } from '../lib/designSpec';
 
 const LOGO_PATH = path.join(__dirname, '..', '..', '..', 'assets', 'logo', 'adwaith-lakshmi-logo.jpg');
 
@@ -38,8 +38,6 @@ const LAYOUTS: Record<CatalogueLayout, { cols: number; rows: number; imageHeight
   FOUR_UP: { cols: 2, rows: 2, imageHeight: 200 },
   SIX_UP: { cols: 2, rows: 3, imageHeight: 118 },
 };
-
-const sizeText = (s: SizeSpec) => `${Math.round(s.widthCm * 100) / 100} x ${Math.round(s.lengthCm * 100) / 100} cm`;
 
 // "Label: value" lines for the chosen details, skipping anything the design has no value for -
 // a catalogue never prints an empty "Finish:" line.

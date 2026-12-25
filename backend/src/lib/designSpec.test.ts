@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectImageType, distinctGsm, formatColorways, formatSizes, parseColorways, parseSizes } from './designSpec';
+import { detectImageType, distinctGsm, formatColorways, formatSizes, isGarmentDesign, parseColorways, parseSizes, sizeText } from './designSpec';
 
 describe('parseSizes', () => {
   it('reads width x length with optional gsm', () => {
@@ -24,6 +24,57 @@ describe('parseSizes', () => {
   it('treats blank as no sizes', () => {
     expect(parseSizes('')).toEqual({ sizes: [], invalid: [] });
     expect(parseSizes(null)).toEqual({ sizes: [], invalid: [] });
+  });
+  it('does not turn a stray word into a size for a flat item', () => {
+    // "M" is only a size when the design is a garment - on a towel it is a typo to report.
+    expect(parseSizes('M@400, 70x140')).toEqual({ sizes: [{ widthCm: 70, lengthCm: 140, gsm: null }], invalid: ['M@400'] });
+  });
+});
+
+describe('parseSizes for a garment (bathrobe)', () => {
+  const garment = { garment: true };
+  it('reads a size label with optional gsm - no length or width', () => {
+    const { sizes, invalid } = parseSizes('S@400, M@400gsm; L/XL , 2XL@450\nFree size', garment);
+    expect(invalid).toEqual([]);
+    expect(sizes).toEqual([
+      { label: 'S', widthCm: null, lengthCm: null, gsm: 400 },
+      { label: 'M', widthCm: null, lengthCm: null, gsm: 400 },
+      { label: 'L/XL', widthCm: null, lengthCm: null, gsm: null },
+      { label: '2XL', widthCm: null, lengthCm: null, gsm: 450 },
+      { label: 'Free size', widthCm: null, lengthCm: null, gsm: null },
+    ]);
+  });
+  it('rejects a width x length (not applicable to a garment), a bare number and a half-typed size', () => {
+    const { sizes, invalid } = parseSizes('M@400, 70x140, 400, 70x, @400', garment);
+    expect(sizes.map((s) => s.label)).toEqual(['M']);
+    expect(invalid).toEqual(['70x140', '400', '70x', '@400']);
+  });
+  it('rejects a label that is too long to print', () => {
+    expect(parseSizes('A'.repeat(25), garment).invalid).toHaveLength(1);
+    expect(parseSizes('A'.repeat(24), garment).invalid).toHaveLength(0);
+  });
+  it('round-trips through formatSizes, and mixes cleanly with flat sizes when printing', () => {
+    const text = 'S@400, M@400, L, Free size@450';
+    expect(formatSizes(parseSizes(text, garment).sizes)).toBe(text);
+    expect(formatSizes([{ widthCm: 70, lengthCm: 140, gsm: 500 }])).toBe('70x140@500');
+  });
+});
+
+describe('sizeText', () => {
+  it('prints a flat size as width x length and a garment size as its label', () => {
+    expect(sizeText({ widthCm: 70, lengthCm: 140.5, gsm: 500 })).toBe('70 x 140.5 cm');
+    expect(sizeText({ label: ' XL ', widthCm: null, lengthCm: null, gsm: 400 })).toBe('XL');
+  });
+});
+
+describe('isGarmentDesign', () => {
+  it('follows the linked item type when there is one, whatever the category says', () => {
+    expect(isGarmentDesign('FABRIC_CONSUMPTION', 'Bath towel')).toBe(true);
+    expect(isGarmentDesign('DIMENSIONS', 'Bathrobe')).toBe(false);
+  });
+  it('falls back to the category only when no item type is linked', () => {
+    for (const c of ['Bathrobe', 'Bath robe', 'Hooded Bathrobe', 'Kimono robe', 'robe', 'Robes']) expect(isGarmentDesign(null, c)).toBe(true);
+    for (const c of ['Bath towel', 'Wardrobe liner', 'Hand towel', '', null, undefined]) expect(isGarmentDesign(undefined, c)).toBe(false);
   });
 });
 

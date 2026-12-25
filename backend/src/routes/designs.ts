@@ -9,8 +9,10 @@ import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import {
   DESIGN_STATUSES,
   MAX_PHOTOS_PER_DESIGN,
+  MAX_SIZE_LABEL_LENGTH,
   detectImageType,
   formatColorways,
+  isGarmentDesign,
   matchPhotoFileToCode,
   formatSizes,
   parseColorways,
@@ -68,7 +70,7 @@ function toDto(d: DesignWithParts) {
     status: d.status,
     productId: d.productId,
     itemTypeId: d.itemTypeId,
-    sizes: d.sizes.map((s) => ({ widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm })),
+    sizes: d.sizes.map((s) => ({ label: s.label, widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm })),
     // Ids only - the pictures themselves are fetched one at a time (GET /:id/photos/:photoId), so
     // a list of a hundred designs never drags a hundred images along with it.
     photoIds: d.photos.map((p) => p.id),
@@ -105,7 +107,7 @@ function auditShape(d: DesignWithParts) {
 designsRouter.get('/lookups', requireRole(...EDITORS), async (_req, res) => {
   const [products, itemTypes, designs] = await Promise.all([
     prisma.product.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } }),
-    prisma.itemType.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.itemType.findMany({ select: { id: true, name: true, sizingMethod: true }, orderBy: { name: 'asc' } }),
     prisma.design.findMany({ select: { category: true, collection: true } }),
   ]);
   const distinct = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b));
@@ -182,9 +184,9 @@ designsRouter.get('/export.xlsx', requireRole(...EDITORS), async (_req, res) => 
         { column: 'code', help: 'Required, unique. An existing code updates that design; a new code creates it (as a Draft).' },
         { column: 'name', help: 'Required for a new design.' },
         { column: 'blank cells', help: 'A blank cell leaves the design\'s current value unchanged - it never clears it. Clear a field in the app.' },
-        { column: 'sizes', help: 'width x length in cm, optional GSM after @, separated by commas. Example: 70x140@500, 50x90@450, 30x30. A filled cell replaces the whole list.' },
+        { column: 'sizes', help: 'Towels and other flat items: width x length in cm, optional GSM after @, separated by commas. Example: 70x140@500, 50x90@450, 30x30. Bathrobes (garments - length and width do not apply): the size and optional GSM, e.g. S@400, M@400, L@400, XL@400 or Free size@380. A filled cell replaces the whole list.' },
         { column: 'colorways', help: 'Name with an optional colour code, separated by ; or commas. Example: Teal:#2f6f8f; Wine:#8a2d3b; Ivory. A filled cell replaces the whole list.' },
-        { column: 'itemType', help: 'Must match an Item Type name (e.g. Bath Towel). Used to pre-fill a quote.' },
+        { column: 'itemType', help: 'Must match an Item Type name (e.g. Bath Towel). Used to pre-fill a quote. A garment item type (Bathrobe) makes the sizes column read as sizes + GSM instead of width x length.' },
         { column: 'linkedProduct', help: 'Must match a Product (quality) code, e.g. PDD. Used to pre-fill a quote. The Designer never sees its costs.' },
         { column: 'status / photos', help: 'Information only - ignored on import. New designs always arrive as Draft; publish them in the app once their photos are in.' },
         { column: 'photos', help: 'Photos are not in this file. Upload them in bulk from the import screen: name each file after the design code (ALI-BT-0412.jpg, ALI-BT-0412-2.jpg).' },
@@ -230,12 +232,14 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
 
   const [products, itemTypes, existingDesigns] = await Promise.all([
     prisma.product.findMany({ select: { id: true, code: true } }),
-    prisma.itemType.findMany({ select: { id: true, name: true } }),
-    prisma.design.findMany({ select: { id: true, code: true } }),
+    prisma.itemType.findMany({ select: { id: true, name: true, sizingMethod: true } }),
+    prisma.design.findMany({ select: { id: true, code: true, category: true, itemTypeId: true } }),
   ]);
   const productByCode = new Map(products.map((p) => [p.code.toLowerCase(), p.id]));
   const itemTypeByName = new Map(itemTypes.map((t) => [t.name.toLowerCase(), t.id]));
+  const sizingByItemType = new Map(itemTypes.map((t) => [t.id, t.sizingMethod]));
   const existingByCode = new Map(existingDesigns.map((d) => [d.code.toLowerCase(), d.id]));
+  const existingDetail = new Map(existingDesigns.map((d) => [d.code.toLowerCase(), d]));
 
   const plan: PlannedRow[] = [];
   const seen = new Set<string>();
@@ -272,11 +276,25 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
       else warnings.push(`Row ${rowNo} (${code}): ${col} "${v}" is not a whole number - left unchanged.`);
     }
 
+    // A garment (bathroom robe) is sized by a label + GSM, a towel by width x length. Which one this
+    // row is follows its item type (this row's, else the design's current one), else its category.
+    const itemTypeCell = cell(row, 'itemType');
+    const itemTypeCellId = itemTypeCell ? itemTypeByName.get(itemTypeCell.toLowerCase()) : undefined;
+    const current = existingDetail.get(code.toLowerCase());
+    const effectiveItemTypeId = itemTypeCellId ?? current?.itemTypeId ?? null;
+    const garment = isGarmentDesign(effectiveItemTypeId != null ? sizingByItemType.get(effectiveItemTypeId) : null, cell(row, 'category') || current?.category);
+
     let sizes: SizeSpec[] | null = null;
     const sizesText = cell(row, 'sizes');
     if (sizesText) {
-      const parsed = parseSizes(sizesText);
-      for (const bad of parsed.invalid) warnings.push(`Row ${rowNo} (${code}): size "${bad}" not understood (use e.g. 70x140@500) - skipped.`);
+      const parsed = parseSizes(sizesText, { garment });
+      for (const bad of parsed.invalid) {
+        warnings.push(
+          garment
+            ? `Row ${rowNo} (${code}): size "${bad}" not understood - a bathrobe is sized by size and GSM, with no length or width (use e.g. M@400 or Free size) - skipped.`
+            : `Row ${rowNo} (${code}): size "${bad}" not understood (use e.g. 70x140@500) - skipped.`,
+        );
+      }
       if (parsed.sizes.length > 0) sizes = parsed.sizes;
     }
     let colorways: Colorway[] | null = null;
@@ -287,11 +305,9 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
       if (parsed.colorways.length > 0) colorways = parsed.colorways;
     }
 
-    const itemTypeName = cell(row, 'itemType');
-    if (itemTypeName) {
-      const id = itemTypeByName.get(itemTypeName.toLowerCase());
-      if (id) data.itemTypeId = id;
-      else warnings.push(`Row ${rowNo} (${code}): item type "${itemTypeName}" not found - left unchanged.`);
+    if (itemTypeCell) {
+      if (itemTypeCellId) data.itemTypeId = itemTypeCellId;
+      else warnings.push(`Row ${rowNo} (${code}): item type "${itemTypeCell}" not found - left unchanged.`);
     }
     const productCode = cell(row, 'linkedProduct');
     if (productCode) {
@@ -334,7 +350,7 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
       }
       if (p.sizes) {
         await tx.designSize.deleteMany({ where: { designId } });
-        await tx.designSize.createMany({ data: p.sizes.map((s, i) => ({ designId, widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm, sortOrder: i })) });
+        await tx.designSize.createMany({ data: p.sizes.map((s, i) => ({ designId, ...sizeColumns(s), sortOrder: i })) });
       }
       await tx.auditLog.create({
         data: { entityType: 'Design', entityId: designId, entityLabel: p.code, action: existing ? 'UPDATE' : 'CREATE', changesJson: JSON.stringify([{ field: 'import', oldValue: null, newValue: 'Excel import' }]), changedById: userId },
@@ -387,6 +403,38 @@ const optText = (max: number) =>
     .transform((v) => (v ? v : null));
 const optInt = z.number().int().min(0).max(10_000_000).nullish().transform((v) => v ?? null);
 
+// A size is a garment size (a label like "M"; no length or width) or a flat one (width AND length) -
+// never both, never neither. GSM is optional for either.
+const optDimension = z.number().positive().max(1000).nullish().transform((v) => v ?? null);
+const sizeSchema = z
+  .object({
+    label: z
+      .string()
+      .trim()
+      .max(MAX_SIZE_LABEL_LENGTH, `A size name can be at most ${MAX_SIZE_LABEL_LENGTH} characters`)
+      .nullish()
+      .transform((v) => v || null),
+    widthCm: optDimension,
+    lengthCm: optDimension,
+    gsm: z.number().positive().max(2000).nullish().transform((v) => v ?? null),
+  })
+  .superRefine((s, ctx) => {
+    if (s.label) {
+      if (s.widthCm != null || s.lengthCm != null) ctx.addIssue({ code: 'custom', message: 'A garment size is a size name and GSM - leave length and width out' });
+    } else if (s.widthCm == null || s.lengthCm == null) {
+      ctx.addIssue({ code: 'custom', message: 'Enter both width and length (cm), or a size name such as M for a garment' });
+    }
+  });
+// What goes into the DesignSize table for one validated/parsed size.
+const sizeColumns = (s: SizeSpec) => ({ label: s.label?.trim() || null, widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm });
+
+// The first problem in a request, worded for a person: a problem inside a size row says which row.
+function firstIssue(issues: z.ZodIssue[]): string {
+  const i = issues[0];
+  const row = i.path[0] === 'sizes' && typeof i.path[1] === 'number' ? `Size row ${i.path[1] + 1}: ` : '';
+  return row + i.message;
+}
+
 const designSchema = z.object({
   code: z.string().trim().min(1, 'Design code is required').max(40),
   name: z.string().trim().min(1, 'Design name is required').max(120),
@@ -405,10 +453,7 @@ const designSchema = z.object({
     .array(z.object({ name: z.string().trim().min(1).max(40), hex: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Colour code must look like #2f6f8f').optional().or(z.literal('')) }))
     .max(24)
     .default([]),
-  sizes: z
-    .array(z.object({ widthCm: z.number().positive().max(1000), lengthCm: z.number().positive().max(1000), gsm: z.number().positive().max(2000).nullish().transform((v) => v ?? null) }))
-    .max(20)
-    .default([]),
+  sizes: z.array(sizeSchema).max(20).default([]),
   status: z.enum(DESIGN_STATUSES).optional(),
   productId: z.number().int().nullish().transform((v) => v ?? null),
   itemTypeId: z.number().int().nullish().transform((v) => v ?? null),
@@ -437,7 +482,7 @@ function scalarData(d: z.infer<typeof designSchema>) {
 
 designsRouter.post('/', requireRole(...EDITORS), async (req, res) => {
   const parsed = designSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  if (!parsed.success) return res.status(400).json({ error: firstIssue(parsed.error.issues) });
   const d = parsed.data;
   if (d.status === 'PUBLISHED') return res.status(400).json({ error: 'Add at least one photo first, then publish the design.' });
 
@@ -447,7 +492,7 @@ designsRouter.post('/', requireRole(...EDITORS), async (req, res) => {
       status: 'DRAFT',
       createdById: req.user!.userId,
       updatedById: req.user!.userId,
-      sizes: { create: d.sizes.map((s, i) => ({ widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm, sortOrder: i })) },
+      sizes: { create: d.sizes.map((s, i) => ({ ...sizeColumns(s), sortOrder: i })) },
     },
     include: designInclude,
   });
@@ -458,7 +503,7 @@ designsRouter.post('/', requireRole(...EDITORS), async (req, res) => {
 designsRouter.put('/:id', requireRole(...EDITORS), async (req, res) => {
   const id = Number(req.params.id);
   const parsed = designSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  if (!parsed.success) return res.status(400).json({ error: firstIssue(parsed.error.issues) });
   const d = parsed.data;
 
   const before = await prisma.design.findUnique({ where: { id }, include: designInclude });
@@ -475,7 +520,7 @@ designsRouter.put('/:id', requireRole(...EDITORS), async (req, res) => {
         ...scalarData(d),
         ...(d.status ? { status: d.status } : {}),
         updatedById: req.user!.userId,
-        sizes: { create: d.sizes.map((s, i) => ({ widthCm: s.widthCm, lengthCm: s.lengthCm, gsm: s.gsm, sortOrder: i })) },
+        sizes: { create: d.sizes.map((s, i) => ({ ...sizeColumns(s), sortOrder: i })) },
       },
       include: designInclude,
     });
@@ -491,6 +536,22 @@ designsRouter.delete('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res
   await prisma.design.delete({ where: { id } }); // sizes, photos and catalogue entries go with it
   await recordAuditLog({ entityType: 'Design', entityId: id, entityLabel: before.code, action: 'DELETE', before: auditShape(before), after: null, changedById: req.user!.userId });
   res.status(204).end();
+});
+
+// Supervisor/Admin clean-up of many designs at once (e.g. a bad Excel import): the same as deleting
+// each one - sizes, photos and catalogue entries go with it - and each leaves its own audit entry.
+designsRouter.post('/bulk-delete', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+  const parsed = z.object({ ids: z.array(z.number().int()).min(1, 'Pick at least one design').max(200, 'Delete at most 200 designs at a time') }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
+  const ids = [...new Set(parsed.data.ids)];
+  const found = await prisma.design.findMany({ where: { id: { in: ids } }, include: designInclude });
+  await prisma.$transaction(async (tx) => {
+    await tx.design.deleteMany({ where: { id: { in: found.map((d) => d.id) } } });
+  });
+  for (const before of found) {
+    await recordAuditLog({ entityType: 'Design', entityId: before.id, entityLabel: before.code, action: 'DELETE', before: auditShape(before), after: null, changedById: req.user!.userId });
+  }
+  res.json({ deleted: found.length, notFound: ids.length - found.length });
 });
 
 // ---- Photos ----

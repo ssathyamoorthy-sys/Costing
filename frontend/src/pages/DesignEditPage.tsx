@@ -6,10 +6,11 @@ import { Alert } from '../components/Alert';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { canEditLibrary, type Colorway, type Design, type DesignLookups } from '../types';
+import { canEditLibrary, isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
 
 interface SizeRow {
-  widthCm: string;
+  label: string; // garments (bathrobes): the size - S, M, L, XL...
+  widthCm: string; // flat items (towels): width x length
   lengthCm: string;
   gsm: string;
 }
@@ -37,9 +38,12 @@ interface FormState {
   colorways: ColourRow[];
 }
 
+const GARMENT_SIZES = ['S', 'M', 'L', 'XL', 'XXL', 'Free size'];
+const blankSize = (): SizeRow => ({ label: '', widthCm: '', lengthCm: '', gsm: '' });
+
 const emptyForm = (): FormState => ({
   code: '', name: '', category: '', collection: '', construction: '', composition: '', finish: '', packing: '', care: '', certifications: '', tags: '',
-  moqPcs: '', leadTimeDays: '', productId: '', itemTypeId: '', sizes: [{ widthCm: '', lengthCm: '', gsm: '' }], colorways: [],
+  moqPcs: '', leadTimeDays: '', productId: '', itemTypeId: '', sizes: [blankSize()], colorways: [],
 });
 
 const fromDesign = (d: Design): FormState => ({
@@ -47,7 +51,7 @@ const fromDesign = (d: Design): FormState => ({
   finish: d.finish ?? '', packing: d.packing ?? '', care: d.care ?? '', certifications: d.certifications ?? '', tags: d.tags ?? '',
   moqPcs: d.moqPcs != null ? String(d.moqPcs) : '', leadTimeDays: d.leadTimeDays != null ? String(d.leadTimeDays) : '',
   productId: d.productId ?? '', itemTypeId: d.itemTypeId ?? '',
-  sizes: d.sizes.length ? d.sizes.map((s) => ({ widthCm: String(s.widthCm), lengthCm: String(s.lengthCm), gsm: s.gsm ? String(s.gsm) : '' })) : [{ widthCm: '', lengthCm: '', gsm: '' }],
+  sizes: d.sizes.length ? d.sizes.map((s) => ({ label: s.label ?? '', widthCm: s.widthCm != null ? String(s.widthCm) : '', lengthCm: s.lengthCm != null ? String(s.lengthCm) : '', gsm: s.gsm ? String(s.gsm) : '' })) : [blankSize()],
   colorways: d.colorways.map((c) => ({ name: c.name, hex: c.hex ?? '' })),
 });
 
@@ -87,18 +91,33 @@ export function DesignEditPage() {
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  // A bathrobe is sized by size + GSM - length and width don't apply to a garment. The linked Item
+  // Type decides (Bathrobe is a "fabric consumption" type); with none linked, a "robe" Category does.
+  // Until the item types have loaded, trust the rows the design already has.
+  const linkedItemType = form.itemTypeId === '' ? undefined : lookups?.itemTypes.find((t) => t.id === form.itemTypeId);
+  const garment = lookups ? isGarmentDesign(linkedItemType?.sizingMethod, form.category) : form.sizes.some((s) => s.label.trim() !== '');
+  const garmentReason = linkedItemType?.sizingMethod === 'FABRIC_CONSUMPTION' ? `the item type is ${linkedItemType.name}` : `the category is "${form.category.trim()}"`;
+
   function buildPayload(status?: 'DRAFT' | 'PUBLISHED') {
     if (!form.code.trim()) throw new Error('Design code is required.');
     if (!form.name.trim()) throw new Error('Design name is required.');
+    // Only the fields that apply to this kind of design count: a garment row is a size name + GSM, a
+    // flat row is width x length + GSM. Whatever is left in the other fields (the Designer switched
+    // the item type) is ignored, not saved.
     const sizes = form.sizes
-      .filter((s) => s.widthCm.trim() || s.lengthCm.trim() || s.gsm.trim())
-      .map((s, i) => {
+      .map((s, i) => ({ s, row: i + 1 }))
+      .filter(({ s }) => (garment ? s.label.trim() : s.widthCm.trim() || s.lengthCm.trim()) || s.gsm.trim())
+      .map(({ s, row }) => {
+        const g = s.gsm.trim() ? Number(s.gsm) : null;
+        if (g != null && !(g > 0)) throw new Error(`Size row ${row}: GSM must be a positive number.`);
+        if (garment) {
+          if (!s.label.trim()) throw new Error(`Size row ${row}: enter the size (S, M, L, XL...).`);
+          return { label: s.label.trim(), widthCm: null, lengthCm: null, gsm: g };
+        }
         const w = Number(s.widthCm);
         const l = Number(s.lengthCm);
-        if (!(w > 0) || !(l > 0)) throw new Error(`Size row ${i + 1}: enter both width and length (cm).`);
-        const g = s.gsm.trim() ? Number(s.gsm) : null;
-        if (g != null && !(g > 0)) throw new Error(`Size row ${i + 1}: GSM must be a positive number.`);
-        return { widthCm: w, lengthCm: l, gsm: g };
+        if (!(w > 0) || !(l > 0)) throw new Error(`Size row ${row}: enter both width and length (cm).`);
+        return { label: null, widthCm: w, lengthCm: l, gsm: g };
       });
     const colorways: Colorway[] = form.colorways.filter((c) => c.name.trim()).map((c) => (c.hex ? { name: c.name.trim(), hex: c.hex } : { name: c.name.trim() }));
     const int = (v: string, label: string) => {
@@ -116,6 +135,18 @@ export function DesignEditPage() {
       sizes, colorways,
       ...(status ? { status } : {}),
     };
+  }
+
+  // Adds a garment size. It goes into the first row that has no size name yet (a Designer who typed
+  // the GSM first keeps it), else a new row; a row with no GSM takes the GSM of the last row that
+  // has one - a robe's sizes normally share one fabric.
+  function addGarmentSize(name: string) {
+    setForm((f) => {
+      const lastGsm = [...f.sizes].reverse().find((x) => x.gsm.trim())?.gsm ?? '';
+      const emptyIdx = f.sizes.findIndex((x) => !x.label.trim());
+      if (emptyIdx >= 0) return { ...f, sizes: f.sizes.map((x, j) => (j === emptyIdx ? { ...x, label: name, gsm: x.gsm.trim() ? x.gsm : lastGsm } : x)) };
+      return { ...f, sizes: [...f.sizes, { label: name, widthCm: '', lengthCm: '', gsm: lastGsm }] };
+    });
   }
 
   async function save(status?: 'DRAFT' | 'PUBLISHED') {
@@ -350,20 +381,47 @@ export function DesignEditPage() {
           </div>
 
           <h4 style={{ marginTop: 20 }}>Sizes</h4>
+          {garment && (
+            <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+              Garment ({garmentReason}): sized by <strong>size and GSM</strong> - length and width don't apply.
+            </p>
+          )}
+          <datalist id="garment-sizes">{GARMENT_SIZES.map((g) => <option key={g} value={g} />)}</datalist>
           <div className="inline-rows">
-            {form.sizes.map((s, i) => (
-              <div className="row" key={i}>
-                <input type="number" min={0} placeholder="Width cm" aria-label={`Size ${i + 1} width`} style={{ width: 100 }} value={s.widthCm} onChange={(e) => set('sizes', form.sizes.map((x, j) => (j === i ? { ...x, widthCm: e.target.value } : x)))} />
-                <span className="muted">x</span>
-                <input type="number" min={0} placeholder="Length cm" aria-label={`Size ${i + 1} length`} style={{ width: 100 }} value={s.lengthCm} onChange={(e) => set('sizes', form.sizes.map((x, j) => (j === i ? { ...x, lengthCm: e.target.value } : x)))} />
-                <input type="number" min={0} placeholder="GSM" aria-label={`Size ${i + 1} GSM`} style={{ width: 90 }} value={s.gsm} onChange={(e) => set('sizes', form.sizes.map((x, j) => (j === i ? { ...x, gsm: e.target.value } : x)))} />
-                <button className="btn small danger-ghost" onClick={() => set('sizes', form.sizes.length > 1 ? form.sizes.filter((_, j) => j !== i) : [{ widthCm: '', lengthCm: '', gsm: '' }])} aria-label="Remove size">&times;</button>
-              </div>
-            ))}
+            {form.sizes.map((s, i) => {
+              const upd = (patch: Partial<SizeRow>) => set('sizes', form.sizes.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+              return (
+                <div className="row" key={i}>
+                  {garment ? (
+                    <input list="garment-sizes" maxLength={24} placeholder="Size (S, M, L...)" aria-label={`Size ${i + 1} name`} style={{ width: 150 }} value={s.label} onChange={(e) => upd({ label: e.target.value })} />
+                  ) : (
+                    <>
+                      <input type="number" min={0} placeholder="Width cm" aria-label={`Size ${i + 1} width`} style={{ width: 100 }} value={s.widthCm} onChange={(e) => upd({ widthCm: e.target.value })} />
+                      <span className="muted">x</span>
+                      <input type="number" min={0} placeholder="Length cm" aria-label={`Size ${i + 1} length`} style={{ width: 100 }} value={s.lengthCm} onChange={(e) => upd({ lengthCm: e.target.value })} />
+                    </>
+                  )}
+                  <input type="number" min={0} placeholder="GSM" aria-label={`Size ${i + 1} GSM`} style={{ width: 90 }} value={s.gsm} onChange={(e) => upd({ gsm: e.target.value })} />
+                  <button className="btn small danger-ghost" onClick={() => set('sizes', form.sizes.length > 1 ? form.sizes.filter((_, j) => j !== i) : [blankSize()])} aria-label="Remove size">&times;</button>
+                </div>
+              );
+            })}
           </div>
-          <button className="btn small" onClick={() => set('sizes', [...form.sizes, { widthCm: '', lengthCm: '', gsm: '' }])}>
-            + Add size
-          </button>
+          <div className="tag-row" style={{ alignItems: 'center' }}>
+            <button className="btn small" onClick={() => set('sizes', [...form.sizes, blankSize()])}>
+              + Add size
+            </button>
+            {garment && (
+              <>
+                <span className="muted" style={{ fontSize: 12, marginLeft: 6 }}>Quick add:</span>
+                {GARMENT_SIZES.map((g) => (
+                  <button key={g} type="button" className="btn small" onClick={() => addGarmentSize(g)} disabled={form.sizes.some((x) => x.label.trim().toLowerCase() === g.toLowerCase())} title={`Add size ${g}`}>
+                    {g}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
 
           <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '20px 0 14px' }} />
           <h4 style={{ marginTop: 0 }}>Used when quoting</h4>

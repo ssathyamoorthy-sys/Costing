@@ -494,9 +494,12 @@ export interface Colorway {
   name: string;
   hex?: string;
 }
+// One size a design is made in: a flat item (towel) is widthCm x lengthCm; a garment (bathrobe)
+// has no length or width and is a `label` (S, M, L...) instead. GSM applies to either.
 export interface DesignSize {
-  widthCm: number;
-  lengthCm: number;
+  label?: string | null;
+  widthCm: number | null;
+  lengthCm: number | null;
   gsm: number | null;
 }
 export interface Design {
@@ -526,7 +529,7 @@ export interface Design {
 }
 export interface DesignLookups {
   products: { id: number; code: string; name: string | null }[];
-  itemTypes: { id: number; name: string }[];
+  itemTypes: { id: number; name: string; sizingMethod: SizingMethod }[];
   categories: string[];
   collections: string[];
 }
@@ -574,7 +577,17 @@ export interface Catalogue {
   updatedAt: string;
 }
 
-export const sizeLabel2 = (s: DesignSize) => `${s.widthCm} x ${s.lengthCm} cm${s.gsm ? ` / ${s.gsm} GSM` : ''}`;
+export const isGarmentSize = (s: Pick<DesignSize, 'label'>) => !!s.label?.trim();
+// "70 x 140 cm / 500 GSM" for a flat item, "M / 400 GSM" for a garment.
+export const sizeLabel2 = (s: DesignSize) => `${isGarmentSize(s) ? s.label!.trim() : `${s.widthCm} x ${s.lengthCm} cm`}${s.gsm ? ` / ${s.gsm} GSM` : ''}`;
+// Mirrors backend/src/lib/designSpec.ts: a design is a garment (sized by name + GSM, no length or
+// width) when its linked Item Type is "fabric consumption" (Bathrobe); only with no Item Type
+// linked does a "robe" Category decide.
+const ROBE_CATEGORY_RE = /\b(?:bath|beach|spa|kimono|hooded|dressing)?\s*robes?\b/i;
+export function isGarmentDesign(itemTypeSizing: SizingMethod | null | undefined, category: string | null | undefined): boolean {
+  if (itemTypeSizing) return itemTypeSizing === 'FABRIC_CONSUMPTION';
+  return ROBE_CATEGORY_RE.test(category ?? '');
+}
 export const distinctGsm = (d: Pick<Design, 'sizes'>) => [...new Set(d.sizes.map((s) => s.gsm).filter((g): g is number => !!g))].sort((a, b) => a - b);
 
 // --- "Buy greige outside?" what-if on a quote set (mirrors backend/src/costing/greigeScenario.ts) ---

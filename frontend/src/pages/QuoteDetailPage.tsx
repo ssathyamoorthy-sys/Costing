@@ -23,6 +23,7 @@ import type {
   RawMaterial,
   SourcingType,
 } from '../types';
+import { isGarmentSize, sizeLabel2 } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { AiExtractModal } from '../components/AiExtractModal';
@@ -653,6 +654,9 @@ export function QuoteDetailPage() {
   // processing-charge colours, so they are deliberately not copied.
   function applyDesignToSegment(segIdx: number, design: Design, sizeIndex: number) {
     const size = design.sizes[sizeIndex] ?? design.sizes[0];
+    // A garment size (bathrobe) is a name + GSM: there is no length or width to copy - the quote
+    // asks for its fabric consumption instead.
+    const garmentSize = !!size && isGarmentSize(size);
     const product = design.productId ? products.find((p) => p.id === design.productId) : undefined;
     setForm((f) => ({
       ...f,
@@ -668,8 +672,8 @@ export function QuoteDetailPage() {
                   : {
                       ...it,
                       itemTypeId: design.itemTypeId ?? it.itemTypeId,
-                      widthCm: size ? String(size.widthCm) : it.widthCm,
-                      lengthCm: size ? String(size.lengthCm) : it.lengthCm,
+                      widthCm: size && !garmentSize ? String(size.widthCm) : it.widthCm,
+                      lengthCm: size && !garmentSize ? String(size.lengthCm) : it.lengthCm,
                       gsm: size?.gsm ? String(size.gsm) : it.gsm,
                     },
               ),
@@ -678,9 +682,9 @@ export function QuoteDetailPage() {
     }));
     if (product) setSegmentProduct(segIdx, product.id);
     setImportMessage(
-      `Filled in from library design ${design.code} - ${design.name}${size ? ` (${size.widthCm} x ${size.lengthCm} cm${size.gsm ? `, ${size.gsm} GSM` : ''})` : ''}.` +
+      `Filled in from library design ${design.code} - ${design.name}${size ? ` (${sizeLabel2(size).replace(' / ', ', ')})` : ''}.` +
         (product ? '' : ' It is not linked to a costing product, so pick the Product yourself.') +
-        ' Now enter the colour, quantity and target price.',
+        (garmentSize ? ' Now enter the fabric consumption, colour, quantity and target price.' : ' Now enter the colour, quantity and target price.'),
     );
   }
 

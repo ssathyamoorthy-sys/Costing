@@ -16,6 +16,8 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const editor = canEditLibrary(user?.role);
   const catalogueUser = canUseCatalogues(user?.role);
+  // Only a Supervisor or Admin may delete designs (a Designer adds and edits them).
+  const canDelete = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
   const [designs, setDesigns] = useState<Design[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; link?: { to: string; label: string } } | null>(null);
@@ -32,6 +34,8 @@ export function LibraryPage() {
   const [detail, setDetail] = useState<Design | null>(null);
   const [addTo, setAddTo] = useState<number[] | null>(null);
   const [quoteFor, setQuoteFor] = useState<Design | null>(null);
+  const [toDelete, setToDelete] = useState<Design[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     api.get<Design[]>('/designs').then(setDesigns).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
@@ -71,6 +75,25 @@ export function LibraryPage() {
     setSelected((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   }
   const selectedDesigns = (designs ?? []).filter((d) => selected.includes(d.id));
+
+  async function deleteDesigns() {
+    if (!toDelete) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      const ids = toDelete.map((d) => d.id);
+      await api.post('/designs/bulk-delete', { ids });
+      setDesigns((cur) => (cur ?? []).filter((d) => !ids.includes(d.id)));
+      setSelected((cur) => cur.filter((x) => !ids.includes(x)));
+      setNotice({ text: ids.length === 1 ? `Deleted ${toDelete[0].code}.` : `Deleted ${ids.length} designs.` });
+      setToDelete(null);
+    } catch (e) {
+      setToDelete(null);
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   if (error && !designs) return <Alert type="error">{error}</Alert>;
 
@@ -165,6 +188,11 @@ export function LibraryPage() {
                 Quote this design...
               </button>
             )}
+            {canDelete && (
+              <button className="btn small danger-ghost" onClick={() => setToDelete(selectedDesigns)} title="Permanently delete the selected designs">
+                Delete...
+              </button>
+            )}
             <button className="btn small" onClick={() => setSelected([])}>
               Clear
             </button>
@@ -236,6 +264,11 @@ export function LibraryPage() {
                   Edit
                 </Link>
               )}
+              {canDelete && (
+                <button className="btn danger-ghost" onClick={() => { setToDelete([detail]); setDetail(null); }}>
+                  Delete
+                </button>
+              )}
               {catalogueUser && detail.status === 'PUBLISHED' && (
                 <>
                   <button className="btn" onClick={() => { setAddTo([detail.id]); setDetail(null); }}>
@@ -249,6 +282,23 @@ export function LibraryPage() {
             </>
           }
         />
+      )}
+      {toDelete && (
+        <Modal title={toDelete.length === 1 ? `Delete ${toDelete[0].code}?` : `Delete ${toDelete.length} designs?`} onClose={() => !deleting && setToDelete(null)}>
+          <p style={{ marginTop: 0 }}>
+            {toDelete.slice(0, 8).map((d) => d.code).join(', ')}
+            {toDelete.length > 8 ? ` and ${toDelete.length - 8} more` : ''}
+          </p>
+          <p className="muted">Their photos and sizes are deleted, and they are taken out of every catalogue that includes them. Quotes already started from them are not affected. This cannot be undone.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setToDelete(null)} disabled={deleting}>
+              Cancel
+            </button>
+            <button className="btn danger" onClick={deleteDesigns} disabled={deleting}>
+              {deleting ? 'Deleting...' : toDelete.length === 1 ? 'Delete design' : `Delete ${toDelete.length} designs`}
+            </button>
+          </div>
+        </Modal>
       )}
       {addTo && (
         <AddToCatalogueModal

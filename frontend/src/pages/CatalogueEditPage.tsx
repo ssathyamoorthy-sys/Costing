@@ -42,6 +42,7 @@ export function CatalogueEditPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [picker, setPicker] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
 
@@ -113,6 +114,18 @@ export function CatalogueEditPage() {
     setNotice(null);
     if ((await ensureSaved()) != null) setNotice('Saved.');
   }
+  async function deleteCatalogue() {
+    setBusy(true);
+    try {
+      await api.del(`/catalogues/${id}`);
+      navigate('/catalogues');
+    } catch (e) {
+      setConfirmDelete(false);
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function showPreview() {
     setNotice(null);
     const cid = await ensureSaved();
@@ -153,6 +166,11 @@ export function CatalogueEditPage() {
               {busy ? 'Saving...' : 'Save'}
             </button>
           )}
+          {mayChange && !isNew && (
+            <button className="btn danger-ghost" disabled={busy} onClick={() => setConfirmDelete(true)}>
+              Delete
+            </button>
+          )}
           <button className="btn" disabled={busy || designIds.length === 0} onClick={showPreview}>
             Preview PDF
           </button>
@@ -163,6 +181,19 @@ export function CatalogueEditPage() {
       </div>
       {error && <Alert type="error">{error}</Alert>}
       {notice && <Alert type="success">{notice}</Alert>}
+      {confirmDelete && (
+        <Modal title={`Delete "${name || 'this catalogue'}"?`} onClose={() => setConfirmDelete(false)}>
+          <p className="muted" style={{ marginTop: 0 }}>The catalogue is removed. The designs in it stay in the library.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+            <button className="btn danger" onClick={deleteCatalogue} disabled={busy}>
+              Delete catalogue
+            </button>
+          </div>
+        </Modal>
+      )}
       {!mayChange && saved && <Alert type="warning">This catalogue belongs to {saved.createdByName}. You can view it and export the PDF, but only they (or a Supervisor) can change it.</Alert>}
       {skippedCount > 0 && <Alert type="warning">{skippedCount} design{skippedCount === 1 ? ' is' : 's are'} no longer published and will be left out of the PDF.</Alert>}
 

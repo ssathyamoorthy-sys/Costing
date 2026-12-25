@@ -767,13 +767,17 @@ model Design {
   @@index([status])
 }
 
-// One size the design is made in (and, with the link above, can be quoted in).
+// One size the design is made in (and, with the link above, can be quoted in). A flat item
+// (towel, mat...) is sized by widthCm x lengthCm; a garment (bathrobe...) has no length or width
+// at all - it is sized by a `label` (S, M, L, XL, Free size...). One or the other, never both.
+// GSM applies to both.
 model DesignSize {
   id        Int    @id @default(autoincrement())
   designId  Int
   design    Design @relation(fields: [designId], references: [id], onDelete: Cascade)
-  widthCm   Float
-  lengthCm  Float
+  label     String?
+  widthCm   Float?
+  lengthCm  Float?
   gsm       Float?
   sortOrder Int    @default(0)
 
