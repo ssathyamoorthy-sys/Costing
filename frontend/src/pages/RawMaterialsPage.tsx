@@ -15,7 +15,7 @@ import { NumberInput } from '../components/NumberInput';
 export function RawMaterialsPage() {
   const { user } = useAuth();
   const isSupervisor = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-  const isPurchase = user?.role === 'PURCHASE' || user?.role === 'ADMIN';
+  const canEnterRates = user?.role === 'PURCHASE' || isSupervisor;
 
   const [materials, setMaterials] = useState<RawMaterial[]>([]);
   const [pending, setPending] = useState<RawMaterialRate[]>([]);
@@ -192,7 +192,7 @@ export function RawMaterialsPage() {
               <SortableTh label="Description" sortKey="description" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Rate per kg" sortKey="rate" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               <SortableTh label="Valid from" sortKey="validFrom" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              {(isPurchase || isSupervisor) && <th />}
+              {canEnterRates && <th />}
             </tr>
           </thead>
           <tbody>
@@ -204,7 +204,7 @@ export function RawMaterialsPage() {
                 <td>
                   {date(m.currentRate?.validFrom)} {m.currentRate?.isStale && <span className="badge pending">Expired, still in use</span>}
                 </td>
-                {(isPurchase || isSupervisor) && (
+                {canEnterRates && (
                   <td className="right">
                     {isSupervisor && (
                       <button
@@ -215,20 +215,18 @@ export function RawMaterialsPage() {
                         Edit
                       </button>
                     )}
-                    {isPurchase && (
-                      <button
-                        className="btn small"
-                        onClick={() => {
-                          begin();
-                          setRateForm({ materialId: m.id, code: m.code });
-                          setPrice(m.currentRate?.pricePerKg ?? 0);
-                          setValidFrom(dayInput());
-                          setValidTo('');
-                        }}
-                      >
-                        Submit new rate
-                      </button>
-                    )}
+                    <button
+                      className="btn small"
+                      onClick={() => {
+                        begin();
+                        setRateForm({ materialId: m.id, code: m.code });
+                        setPrice(m.currentRate?.pricePerKg ?? 0);
+                        setValidFrom(dayInput());
+                        setValidTo('');
+                      }}
+                    >
+                      Submit new rate
+                    </button>
                   </td>
                 )}
               </tr>
