@@ -4,6 +4,7 @@ import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { computeCosting, type CostingBreakup, type AccessoryInput } from './engine';
 import { applySourcing, effectiveSourcingType } from './sourcing';
 import { GREIGE_SLOT } from './greigeScenario';
+import { matchSegment } from './carryOver';
 
 export interface ItemAccessoryOverrideInput {
   accessoryTypeId: number;
@@ -107,7 +108,18 @@ export interface ComputedSegment {
   yarnComponents: SegmentYarnInput[];
   // Carried so an edit that rebuilds the segment keeps a "buy the greige" decision (see schema.prisma).
   greigePricePerKg: number | null;
+  // The Supervisor's per-segment overrides this was priced with, carried for the same reason: an edit
+  // replaces the segment's rows, and without these the price would silently change on the next recompute.
+  kept: SegmentOverridesOnFile | null;
   items: ComputedItem[];
+}
+export interface SegmentOverridesOnFile {
+  weavingSizingCostPerKgOverride: number | null;
+  firstVelourChargesOverride: number | null;
+  secondVelourChargesOverride: number | null;
+  transportLocalPerKgOverride: number | null;
+  washingCostPerKgOverride: number | null;
+  materialOverrides: { rawMaterialId: number; overridePricePerKg: number; reason: string | null; setById: number; notifiedPurchaseAt: Date | null; createdAt: Date }[];
 }
 export interface SetComputationResult {
   segments: ComputedSegment[];
@@ -298,8 +310,7 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
     // Match this segment to any existing one on file (same product, in order) so a
     // recompute after editing picks up the right material overrides.
     // (Same position first, so two segments of one product keep their own overrides.)
-    const sameSlot = existingSegments[segIdx];
-    const matchedExisting = sameSlot?.productId === segInput.productId ? sameSlot : existingSegments.find((s) => s.productId === segInput.productId);
+    const matchedExisting = matchSegment(existingSegments, segIdx, segInput.productId);
     const overrideByMaterialId = new Map(
       (matchedExisting?.materialOverrides ?? []).map((o) => [o.rawMaterialId, o.overridePricePerKg]),
     );
@@ -541,7 +552,25 @@ export async function computeSet(input: SetInput): Promise<SetComputationResult>
       }
     }
 
-    computedSegments.push({ productId: segInput.productId, yarnComponents: segInput.yarnComponents, greigePricePerKg, items: computedItems });
+    computedSegments.push({
+      productId: segInput.productId,
+      yarnComponents: segInput.yarnComponents,
+      greigePricePerKg,
+      kept: matchedExisting
+        ? {
+            weavingSizingCostPerKgOverride: matchedExisting.weavingSizingCostPerKgOverride,
+            firstVelourChargesOverride: matchedExisting.firstVelourChargesOverride,
+            secondVelourChargesOverride: matchedExisting.secondVelourChargesOverride,
+            transportLocalPerKgOverride: matchedExisting.transportLocalPerKgOverride,
+            washingCostPerKgOverride: matchedExisting.washingCostPerKgOverride,
+            // A price set for a yarn that is no longer in the recipe has nothing left to apply to.
+            materialOverrides: matchedExisting.materialOverrides
+              .filter((o) => segInput.yarnComponents.some((c) => c.rawMaterialId === o.rawMaterialId))
+              .map((o) => ({ rawMaterialId: o.rawMaterialId, overridePricePerKg: o.overridePricePerKg, reason: o.reason, setById: o.setById, notifiedPurchaseAt: o.notifiedPurchaseAt, createdAt: o.createdAt })),
+          }
+        : null,
+      items: computedItems,
+    });
   }
 
   const ratePerSet: Record<string, number> = {};

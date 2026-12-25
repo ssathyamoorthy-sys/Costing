@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { recordAuditLog } from '../lib/auditLog';
 
@@ -22,7 +23,7 @@ const schema = z.object({
 
 hsnCodesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const hsn = await prisma.hsnCode.create({ data: parsed.data });
   await recordAuditLog({
     entityType: 'HsnCode',
@@ -38,7 +39,7 @@ hsnCodesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =>
 
 hsnCodesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = schema.partial().safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const id = Number(req.params.id);
   const before = await prisma.hsnCode.findUnique({ where: { id } });

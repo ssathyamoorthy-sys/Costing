@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { hashPassword } from '../lib/auth';
 import { MAX_TEAM_SIZE } from '../lib/team';
@@ -39,8 +40,8 @@ usersRouter.get('/', async (_req, res) => {
 });
 
 const createSchema = z.object({
-  username: z.string().min(1),
-  name: z.string().min(1),
+  username: z.string().trim().min(1),
+  name: z.string().trim().min(1),
   email: z.string().email().optional().or(z.literal('')),
   role: z.enum(ROLES),
   managerId: z.number().int().nullable().optional(),
@@ -49,7 +50,7 @@ const createSchema = z.object({
 
 usersRouter.post('/', async (req, res) => {
   const parsed = createSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const problem = await managerProblem(parsed.data.role, parsed.data.managerId ?? null);
   if (problem) return res.status(400).json({ error: problem });
@@ -79,7 +80,7 @@ const updateSchema = z.object({
 
 usersRouter.put('/:id', async (req, res) => {
   const parsed = updateSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const userId = Number(req.params.id);
   if (userId === req.user!.userId && (parsed.data.active === false || (parsed.data.role && parsed.data.role !== 'ADMIN'))) {
@@ -126,7 +127,7 @@ const resetPasswordSchema = z.object({ newPassword: z.string().min(8, 'Password 
 
 usersRouter.post('/:id/reset-password', async (req, res) => {
   const parsed = resetPasswordSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const passwordHash = await hashPassword(parsed.data.newPassword);
   await prisma.user.update({ where: { id: Number(req.params.id) }, data: { passwordHash } });

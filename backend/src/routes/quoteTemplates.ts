@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { MERCHANDISING_ROLES } from '../lib/team';
 
@@ -56,7 +57,7 @@ const renameSchema = z.object({ name: z.string().min(1) });
 
 quoteTemplatesRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = renameSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const id = Number(req.params.id);
   const existing = await prisma.quoteTemplate.findUnique({ where: { id } });

@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { dayRange } from '../lib/dates';
+import { itemSizeText } from '../lib/itemSize';
 import type { CostingBreakup } from '../costing/engine';
 
 export const reportsRouter = Router();
@@ -62,20 +64,12 @@ function quoteTotal(quote: { currency: string; lines: { costBreakupJson: string 
   return quote.lines.reduce((sum, l) => sum + lineTotal(l, quote.currency) * l.qtySets, 0);
 }
 
-function dateRangeWhere(from?: string, to?: string) {
-  if (!from && !to) return undefined;
-  const range: { gte?: Date; lte?: Date } = {};
-  if (from) range.gte = new Date(from);
-  if (to) range.lte = new Date(to);
-  return range;
-}
-
 // --- 1. Quote pipeline summary ---
 reportsRouter.get('/pipeline-summary', async (req, res) => {
   const { from, to, customerId, merchandiserId } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
     where: {
-      createdAt: dateRangeWhere(from, to),
+      createdAt: dayRange(from, to),
       customerId: customerId ? Number(customerId) : undefined,
       createdById: merchandiserId ? Number(merchandiserId) : undefined,
     },
@@ -97,7 +91,7 @@ reportsRouter.get('/pipeline-summary', async (req, res) => {
 reportsRouter.get('/win-loss', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { in: ['CONVERTED_TO_ORDER', ...LOST_STATUSES] }, updatedAt: dateRangeWhere(from, to) },
+    where: { status: { in: ['CONVERTED_TO_ORDER', ...LOST_STATUSES] }, updatedAt: dayRange(from, to) },
     include: quoteFull,
   });
 
@@ -117,16 +111,19 @@ reportsRouter.get('/win-loss', async (req, res) => {
 reportsRouter.get('/sales-by-customer', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dateRangeWhere(from, to) },
+    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dayRange(from, to) },
     include: quoteFull,
   });
 
+  // Keyed by currency too: a customer whose currency was changed has quotes in both, and adding
+  // pounds to dollars would be meaningless.
   const rows = new Map<
-    number,
+    string,
     { customerId: number; customerName: string; region: string; currency: string; quoteCount: number; quotedValue: number; convertedCount: number; convertedValue: number }
   >();
   for (const q of quotes) {
-    const row = rows.get(q.customerId) ?? {
+    const key = `${q.customerId}|${q.currency}`;
+    const row = rows.get(key) ?? {
       customerId: q.customerId,
       customerName: q.customer.name,
       region: q.customer.region,
@@ -142,7 +139,7 @@ reportsRouter.get('/sales-by-customer', async (req, res) => {
       row.convertedCount += 1;
       row.convertedValue += quoteTotal(q);
     }
-    rows.set(q.customerId, row);
+    rows.set(key, row);
   }
   res.json(
     Array.from(rows.values())
@@ -155,7 +152,7 @@ reportsRouter.get('/sales-by-customer', async (req, res) => {
 reportsRouter.get('/sales-by-region', async (req, res) => {
   const { from, to } = req.query as Record<string, string | undefined>;
   const quotes = await prisma.quote.findMany({
-    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dateRangeWhere(from, to) },
+    where: { status: { notIn: ['DRAFT', 'RETURNED'] }, createdAt: dayRange(from, to) },
     include: quoteFull,
   });
 
@@ -190,7 +187,8 @@ reportsRouter.get('/margin-profitability', async (req, res) => {
   for (const q of quotes) {
     for (const line of q.lines) {
       for (const seg of line.segments) {
-        const key = groupBy === 'product' ? String(seg.productId) : String(q.customerId);
+        // One row per currency: profits in different currencies can't be added together.
+        const key = `${groupBy === 'product' ? seg.productId : q.customerId}|${q.currency}`;
         const label = groupBy === 'product' ? seg.product.name || seg.product.code : q.customer.name;
         for (const item of seg.items) {
           const b = parseBreakup(item.costBreakupJson);
@@ -389,7 +387,7 @@ reportsRouter.get('/pricing-history', async (req, res) => {
         quoteNo: quote.quoteNo,
         customerName: quote.customer.name,
         itemType: item.itemType.name,
-        size: `${item.widthCm}x${item.lengthCm}`,
+        size: itemSizeText(item),
         color: seg.quoteLine.color,
         currency: quote.currency,
         ratePerPiece: b?.ratePerPiece?.[quote.currency] ?? null,
@@ -429,13 +427,13 @@ reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
     for (const line of q.lines) {
       for (const seg of line.segments) {
         for (const item of seg.items) {
-          const key = `${q.customerId}|${seg.productId}|${item.itemTypeId}|${item.lengthCm}|${item.widthCm}|${item.gsm}|${line.color}`;
+          const key = `${q.customerId}|${seg.productId}|${item.itemTypeId}|${item.lengthCm}|${item.widthCm}|${item.fabricConsumptionSqm ?? ''}|${item.gsm}|${line.color}`;
           const b = parseBreakup(item.costBreakupJson);
           latest.set(key, {
             customerName: q.customer.name,
             productLabel: seg.product.name || seg.product.code,
             itemType: item.itemType.name,
-            size: `${item.widthCm}x${item.lengthCm}`,
+            size: itemSizeText(item),
             gsm: item.gsm,
             color: line.color,
             currency: q.currency,
@@ -452,7 +450,7 @@ reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
 });
 
 // --- 14. Master data change log ---
-const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting'];
+const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design'];
 
 reportsRouter.get('/change-log', async (req, res) => {
   const { entityType, from, to } = req.query as Record<string, string | undefined>;
@@ -460,7 +458,7 @@ reportsRouter.get('/change-log', async (req, res) => {
     return res.status(400).json({ error: `entityType must be one of ${AUDIT_ENTITY_TYPES.join(', ')}` });
   }
   const logs = await prisma.auditLog.findMany({
-    where: { entityType, createdAt: dateRangeWhere(from, to) },
+    where: { entityType, createdAt: dayRange(from, to) },
     include: { changedBy: { select: { name: true } } },
     orderBy: { createdAt: 'desc' },
   });

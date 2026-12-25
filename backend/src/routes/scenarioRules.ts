@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { recordAuditLog } from '../lib/auditLog';
 import { SCOPE_TYPES, CONDITION_FIELDS, CONDITION_OPERATORS, ACTION_FIELDS } from '../costing/computeSet';
@@ -42,7 +43,7 @@ function scopeError(scopeType: string, scopeProductId: number | null | undefined
 
 scenarioRulesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = baseSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const scopeErr = scopeError(parsed.data.scopeType, parsed.data.scopeProductId);
   if (scopeErr) return res.status(400).json({ error: scopeErr });
@@ -65,7 +66,7 @@ scenarioRulesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, re
 
 scenarioRulesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = baseSchema.partial().safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const id = Number(req.params.id);
   const before = await prisma.scenarioRule.findUnique({ where: { id } });

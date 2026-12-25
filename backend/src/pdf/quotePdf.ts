@@ -2,10 +2,12 @@ import PDFDocument from 'pdfkit';
 import path from 'path';
 import type { CostingBreakup } from '../costing/engine';
 import { computeFreightAllocation } from '../costing/freightAllocation';
+import { itemSizeText } from '../lib/itemSize';
 
 const LOGO_PATH = path.join(__dirname, '..', '..', '..', 'assets', 'logo', 'adwaith-lakshmi-logo.jpg');
 
-const CURRENCY_SYMBOL: Record<string, string> = { INR: 'Rs.', USD: '$', GBP: 'GBP ', EUR: 'EUR ' };
+// Written out ("25 Dec 2026") because 12/03/2026 is December to one customer and March to another.
+const longDate = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
 interface QuoteForPdf {
   quoteNo: string;
@@ -51,19 +53,33 @@ function pileYarnDescription(seg: { yarnComponents: { slot: string; mixingPct: n
   return pile.rawMaterial.description || pile.rawMaterial.code;
 }
 
-function drawTableRow(doc: PDFKit.PDFDocument, y: number, cols: { text: string; width: number; align?: 'left' | 'right' }[], opts: { bold?: boolean } = {}) {
+type TableCell = { text: string; width: number; align?: 'left' | 'right' };
+const CELL_GAP = 5; // clear space at the end of a left-aligned cell / start of a right-aligned one
+
+function rowHeight(doc: PDFKit.PDFDocument, cells: TableCell[], bold: boolean): number {
+  doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8);
+  return Math.max(...cells.map((c) => (c.text ? doc.heightOfString(c.text, { width: c.width - CELL_GAP }) : 0)));
+}
+
+// Draws one row and returns its height: a long product or colour name wraps inside its own column, so
+// the caller has to move down by however tall the row really was.
+function drawTableRow(doc: PDFKit.PDFDocument, y: number, cells: TableCell[], opts: { bold?: boolean; alignBottom?: boolean } = {}): number {
+  const height = rowHeight(doc, cells, !!opts.bold);
   let x = doc.page.margins.left;
-  doc.font(opts.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8);
-  for (const col of cols) {
-    doc.text(col.text, x, y, { width: col.width, align: col.align || 'left' });
-    x += col.width;
+  for (const c of cells) {
+    const width = c.width - CELL_GAP;
+    const top = opts.alignBottom && c.text ? y + height - doc.heightOfString(c.text, { width }) : y;
+    if (c.text) doc.text(c.text, c.align === 'right' ? x + CELL_GAP : x, top, { width, align: c.align || 'left' });
+    x += c.width;
   }
+  return height;
 }
 
 export function generateQuotePdf(quote: QuoteForPdf): PDFKit.PDFDocument {
   const doc = new PDFDocument({ size: 'A4', margin: 40 });
   const currency = quote.currency;
-  const symbol = CURRENCY_SYMBOL[currency] || '';
+  const grouping = currency === 'INR' ? 'en-IN' : 'en-GB';
+  const num = (n: number, decimals: number) => n.toLocaleString(grouping, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
   const freight = computeFreightAllocation({
     incoterm: quote.incoterm,
     containerCostTotal: quote.containerCostTotal,
@@ -116,47 +132,46 @@ export function generateQuotePdf(quote: QuoteForPdf): PDFKit.PDFDocument {
     headerY += rowHeight + 2;
   }
   headerRow(`Quote No: ${quote.quoteNo}`, `Customer: ${quote.customer.name}`);
-  headerRow(`Date: ${quote.createdAt.toLocaleDateString()}`, quote.validityDate ? `Valid until: ${quote.validityDate.toLocaleDateString()}` : null);
+  headerRow(`Date: ${longDate(quote.createdAt)}`, quote.validityDate ? `Valid until: ${longDate(quote.validityDate)}` : null);
   headerRow(quote.customerEnquiryNo ? `Customer Enquiry No: ${quote.customerEnquiryNo}` : null, `Currency: ${currency}`);
 
   // One flat table across every item in every Set - no per-Set grouping - with a
   // grand-total footer row.
+  // Widths add up to 515, the space between the margins.
+  const f = freight.applies;
   const cols = [
-    { key: 'item', label: 'Item', width: 55 },
-    { key: 'quality', label: 'Quality', width: freight.applies ? 40 : 55 },
-    { key: 'pileYarn', label: 'Pile Yarn', width: freight.applies ? 35 : 50 },
-    { key: 'size', label: 'Size (cm)', width: 45 },
-    { key: 'gsm', label: 'GSM', width: 25 },
-    { key: 'color', label: 'Color', width: 35 },
-    { key: 'articleRef', label: 'Article Ref#', width: 35 },
-    { key: 'qty', label: 'Qty', width: 35, align: 'right' as const },
-    { key: 'ratePc', label: `Rate/Pc (${currency})`, width: 55, align: 'right' as const },
-    ...(freight.applies ? [{ key: 'freightPc', label: `Freight/Pc (${currency})`, width: 50, align: 'right' as const }] : []),
-    { key: 'totalKg', label: 'Total Qty in Kg', width: 60, align: 'right' as const },
-    { key: 'totalValue', label: 'Total Value', width: 60, align: 'right' as const },
+    { key: 'item', label: 'Item', width: f ? 48 : 54 },
+    { key: 'quality', label: 'Quality', width: f ? 52 : 62 },
+    { key: 'pileYarn', label: 'Pile Yarn', width: f ? 44 : 54 },
+    { key: 'size', label: 'Size (cm)', width: f ? 42 : 44 },
+    { key: 'gsm', label: 'GSM', width: f ? 25 : 26 },
+    { key: 'color', label: 'Color', width: f ? 38 : 42 },
+    { key: 'articleRef', label: 'Article Ref#', width: f ? 42 : 47 },
+    { key: 'qty', label: 'Qty', width: 38, align: 'right' as const },
+    { key: 'ratePc', label: `Rate/Pc (${currency})`, width: 41, align: 'right' as const },
+    ...(f ? [{ key: 'freightPc', label: `Freight/Pc (${currency})`, width: 43, align: 'right' as const }] : []),
+    { key: 'totalKg', label: 'Total Qty in Kg', width: f ? 41 : 44, align: 'right' as const },
+    { key: 'totalValue', label: `Total Value (${currency})`, width: f ? 61 : 63, align: 'right' as const },
   ];
   const tableWidth = cols.reduce((s, c) => s + c.width, 0);
   const colW = (key: string) => cols.find((c) => c.key === key)!.width;
 
   let y = headerY + 14;
   const pageBottom = 760;
-  function ensureRoom(rowHeight: number) {
-    if (y + rowHeight > pageBottom) {
+  function ensureRoom(needed: number) {
+    if (y + needed > pageBottom) {
       doc.addPage();
       y = 50;
     }
   }
 
-  ensureRoom(16);
-  drawTableRow(
-    doc,
-    y,
-    cols.map((c) => ({ text: c.label, width: c.width, align: c.align })),
-    { bold: true },
-  );
-  y += 12;
-  doc.moveTo(40, y).lineTo(40 + tableWidth, y).strokeColor('#dde3ec').stroke();
-  y += 4;
+  function tableHead() {
+    y += drawTableRow(doc, y, cols.map((c) => ({ text: c.label, width: c.width, align: c.align })), { bold: true, alignBottom: true }) + 4;
+    doc.moveTo(40, y).lineTo(40 + tableWidth, y).strokeColor('#1b2560').lineWidth(0.75).stroke();
+    y += 5;
+  }
+  ensureRoom(40);
+  tableHead();
 
   let grandQty = 0;
   let grandKg = 0;
@@ -176,43 +191,50 @@ export function generateQuotePdf(quote: QuoteForPdf): PDFKit.PDFDocument {
         grandKg += totalKg;
         if (totalValue != null) grandValue += totalValue;
 
-        ensureRoom(16);
-        drawTableRow(doc, y, [
+        const cells: TableCell[] = [
           { text: item.itemType.name, width: colW('item') },
           { text: seg.product.name || seg.product.code, width: colW('quality') },
           { text: pileYarnDescription(seg), width: colW('pileYarn') },
-          { text: `${item.widthCm}x${item.lengthCm}`, width: colW('size') },
+          { text: itemSizeText({ widthCm: item.widthCm, lengthCm: item.lengthCm }), width: colW('size') },
           { text: String(item.gsm), width: colW('gsm') },
           { text: line.color, width: colW('color') },
           { text: line.articleRef || '-', width: colW('articleRef') },
-          { text: qty.toLocaleString(), width: colW('qty'), align: 'right' },
-          { text: ratePc != null ? ratePc.toFixed(2) : '-', width: colW('ratePc'), align: 'right' },
-          ...(freight.applies ? [{ text: freightPc.toFixed(2), width: colW('freightPc'), align: 'right' as const }] : []),
-          { text: totalKg.toFixed(1), width: colW('totalKg'), align: 'right' },
-          { text: totalValue != null ? totalValue.toFixed(2) : '-', width: colW('totalValue'), align: 'right' },
-        ]);
-        y += 16;
+          { text: num(qty, 0), width: colW('qty'), align: 'right' },
+          { text: ratePc != null ? num(ratePc, 2) : '-', width: colW('ratePc'), align: 'right' },
+          ...(freight.applies ? [{ text: num(freightPc, 2), width: colW('freightPc'), align: 'right' as const }] : []),
+          { text: num(totalKg, 1), width: colW('totalKg'), align: 'right' },
+          { text: totalValue != null ? num(totalValue, 2) : '-', width: colW('totalValue'), align: 'right' },
+        ];
+        const height = rowHeight(doc, cells, false);
+        if (y + height + 9 > pageBottom) {
+          doc.addPage();
+          y = 50;
+          tableHead(); // the columns are named again on every page
+        }
+        drawTableRow(doc, y, cells);
+        y += height + 4;
+        doc.moveTo(40, y).lineTo(40 + tableWidth, y).strokeColor('#dde3ec').lineWidth(0.5).stroke();
+        y += 5;
       }
     }
   }
 
-  ensureRoom(20);
-  doc.moveTo(40, y).lineTo(40 + tableWidth, y).strokeColor('#dde3ec').stroke();
-  y += 4;
-  drawTableRow(
+  ensureRoom(26);
+  y += 2;
+  y += drawTableRow(
     doc,
     y,
     [
       { text: 'Grand Total', width: colW('item') + colW('quality') + colW('pileYarn') + colW('size') + colW('gsm') + colW('color') + colW('articleRef') },
-      { text: grandQty.toLocaleString(), width: colW('qty'), align: 'right' },
+      { text: num(grandQty, 0), width: colW('qty'), align: 'right' },
       { text: '', width: colW('ratePc'), align: 'right' },
       ...(freight.applies ? [{ text: '', width: colW('freightPc'), align: 'right' as const }] : []),
-      { text: grandKg.toFixed(1), width: colW('totalKg'), align: 'right' },
-      { text: `${symbol}${grandValue.toFixed(2)}`, width: colW('totalValue'), align: 'right' },
+      { text: num(grandKg, 1), width: colW('totalKg'), align: 'right' },
+      { text: num(grandValue, 2), width: colW('totalValue'), align: 'right' },
     ],
     { bold: true },
   );
-  y += 22;
+  y += 14;
 
   // --- Terms & conditions ---
   ensureRoom(120);
@@ -226,13 +248,14 @@ export function generateQuotePdf(quote: QuoteForPdf): PDFKit.PDFDocument {
     'Quantity Tolerance: +/- 5%',
     'Dimensional Tolerance - Length/Width: +/- 5%, Weight: +/- 3%',
     'Standard packing: one woven care label plus polybag and carton packing',
-    quote.validityDate ? `This quotation is valid until ${quote.validityDate.toLocaleDateString()}.` : 'This quotation is valid for 7 days from the date above unless stated otherwise.',
+    quote.validityDate ? `This quotation is valid until ${longDate(quote.validityDate)}.` : 'This quotation is valid for 7 days from the date above unless stated otherwise.',
   ].filter(Boolean) as string[];
 
   for (const t of terms) {
-    ensureRoom(14);
+    const height = doc.heightOfString(`- ${t}`, { width: 515 });
+    ensureRoom(height + 4);
     doc.text(`- ${t}`, 40, y, { width: 515 });
-    y += 14;
+    y += height + 4;
   }
 
   return doc;

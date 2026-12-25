@@ -2,17 +2,24 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { recordAuditLog } from '../lib/auditLog';
+import { customerForRole } from '../lib/costVisibility';
+import { asPercent, percentCell, textCell } from '../xlsx/importValues';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+export const REGIONS = ['Asia', 'Europe', 'UK', 'US', 'Oceania', 'Far East', 'Domestic (India)'] as const;
+export const CURRENCIES = ['INR', 'USD', 'GBP', 'EUR'] as const;
 
 export const customersRouter = Router();
 customersRouter.use(requireAuth);
 
-customersRouter.get('/', async (_req, res) => {
-  res.json(await prisma.customer.findMany({ orderBy: { name: 'asc' } }));
+customersRouter.get('/', async (req, res) => {
+  const customers = await prisma.customer.findMany({ orderBy: { name: 'asc' } });
+  res.json(customers.map((c) => customerForRole(c, req.user!.role)));
 });
 
 // NOTE: these two fixed-path routes must stay registered before GET /:id,
@@ -41,10 +48,10 @@ customersRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_
         currency: c.currency,
         paymentTerms: c.paymentTerms ?? '',
         freightTerms: c.freightTerms ?? '',
-        wcInterestPct: c.wcInterestPct * 100,
-        lcInterestPct: c.lcInterestPct * 100,
-        marginPct: c.marginPct * 100,
-        commissionPct: c.commissionPct * 100,
+        wcInterestPct: asPercent(c.wcInterestPct),
+        lcInterestPct: asPercent(c.lcInterestPct),
+        marginPct: asPercent(c.marginPct),
+        commissionPct: asPercent(c.commissionPct),
       })),
     },
   ]);
@@ -58,31 +65,64 @@ customersRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.singl
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   try {
     const rows = await parseWorkbookSheet(req.file.buffer, 'Customers');
+    // The whole sheet is checked first, so a mistake in row 40 doesn't leave the first 39 imported.
+    const existingByName = new Map((await prisma.customer.findMany()).map((c) => [c.name, c]));
+    const ready = rows.flatMap((row) => {
+      const name = textCell(row, 'name');
+      if (!name) return [];
+      const at = `Customer "${name}"`;
+      const oneOf = <T extends string>(column: string, options: readonly T[]): T | undefined => {
+        const v = textCell(row, column);
+        if (v === undefined) return undefined;
+        const match = options.find((o) => o.toLowerCase() === v.toLowerCase());
+        if (!match) throw new Error(`${at}: ${column} "${v}" is not one of ${options.join(', ')}. Nothing was imported.`);
+        return match;
+      };
+      const existing = existingByName.get(name);
+      const region = oneOf('region', REGIONS) ?? (existing ? undefined : 'Domestic (India)');
+      const countries = textCell(row, 'countries')
+        ?.split(',')
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .join(',');
+      // Blank or missing columns are left out, so an existing customer keeps what it has.
+      const data = {
+        region,
+        countries: countries ?? (existing ? undefined : ''),
+        // Domestic is always INR, as on the form.
+        currency: (region ?? existing?.region) === 'Domestic (India)' ? 'INR' : (oneOf('currency', CURRENCIES) ?? (existing ? undefined : 'INR')),
+        paymentTerms: textCell(row, 'paymentTerms'),
+        freightTerms: textCell(row, 'freightTerms'),
+        wcInterestPct: percentCell(row, 'wcInterestPct', at),
+        lcInterestPct: percentCell(row, 'lcInterestPct', at),
+        marginPct: percentCell(row, 'marginPct', at, { min: -99 }),
+        commissionPct: percentCell(row, 'commissionPct', at, { min: -99 }),
+      };
+      return [{ name, existing, data }];
+    });
+
     let created = 0;
     let updated = 0;
-    for (const row of rows) {
-      const name = row.name?.trim();
-      if (!name) continue;
-      const data = {
-        name,
-        region: row.region?.trim() || 'Domestic (India)',
-        countries: row.countries?.trim() || '',
-        currency: row.currency?.trim() || 'INR',
-        paymentTerms: row.paymentTerms || undefined,
-        freightTerms: row.freightTerms || undefined,
-        wcInterestPct: Number(row.wcInterestPct || 0) / 100,
-        lcInterestPct: Number(row.lcInterestPct || 0) / 100,
-        marginPct: Number(row.marginPct || 0) / 100,
-        commissionPct: Number(row.commissionPct || 0) / 100,
-      };
-      const existing = await prisma.customer.findUnique({ where: { name } });
+    for (const { name, existing, data } of ready) {
+      let id: number;
       if (existing) {
-        await prisma.customer.update({ where: { name }, data });
+        await prisma.customer.update({ where: { id: existing.id }, data });
+        id = existing.id;
         updated++;
       } else {
-        await prisma.customer.create({ data });
+        const { region = 'Domestic (India)', countries = '', currency = 'INR', wcInterestPct = 0, lcInterestPct = 0, marginPct = 0, commissionPct = 0, ...terms } = data;
+        id = (await prisma.customer.create({ data: { name, region, countries, currency, wcInterestPct, lcInterestPct, marginPct, commissionPct, ...terms } })).id;
         created++;
       }
+      await recordAuditLog({
+        entityType: 'Customer',
+        entityId: id,
+        entityLabel: name,
+        action: existing ? 'UPDATE' : 'CREATE',
+        before: existing ?? null,
+        after: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)),
+        changedById: req.user!.userId,
+      });
     }
     res.json({ created, updated, totalRows: rows.length });
   } catch (err: any) {
@@ -93,11 +133,8 @@ customersRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.singl
 customersRouter.get('/:id', async (req, res) => {
   const customer = await prisma.customer.findUnique({ where: { id: Number(req.params.id) } });
   if (!customer) return res.status(404).json({ error: 'Not found' });
-  res.json(customer);
+  res.json(customerForRole(customer, req.user!.role));
 });
-
-export const REGIONS = ['Asia', 'Europe', 'UK', 'US', 'Oceania', 'Far East', 'Domestic (India)'] as const;
-export const CURRENCIES = ['INR', 'USD', 'GBP', 'EUR'] as const;
 
 const schema = z.object({
   name: z.string().min(1),
@@ -114,7 +151,7 @@ const schema = z.object({
 
 customersRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const { countries, ...rest } = parsed.data;
   const data = { ...rest, countries: countries.join(',') };
   const customer = await prisma.customer.create({ data });
@@ -132,7 +169,7 @@ customersRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =
 
 customersRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = schema.partial().safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const { countries, ...rest } = parsed.data;
 
   const id = Number(req.params.id);

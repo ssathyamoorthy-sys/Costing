@@ -509,7 +509,7 @@ export function writeItemSheet(ws: ExcelJS.Worksheet, ctx: ItemSheetContext): It
   put(r, 1, 'LC Interest %');
   const lcCell = putPct(r, 2, ctx.lcInterestPct);
   r++;
-  put(r, 1, 'Margin % (negative adds margin)');
+  put(r, 1, 'Margin %');
   const marginCell = putPct(r, 2, ctx.marginPct);
   r++;
 

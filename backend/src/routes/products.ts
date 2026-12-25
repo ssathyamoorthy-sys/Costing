@@ -2,11 +2,13 @@
 import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { validateMixing } from '../costing/engine';
 import { SOURCING_TYPES, type SourcingType } from '../costing/sourcing';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { recordAuditLog } from '../lib/auditLog';
+import { asPercent, numberCell, percentCell, textCell } from '../xlsx/importValues';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -48,15 +50,20 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
     code: p.code,
     name: p.name ?? '',
     sourcingType: p.sourcingType,
-    weavingWastagePct: p.weavingWastagePct * 100,
+    weavingWastagePct: asPercent(p.weavingWastagePct),
     weavingSizingCostPerKg: p.weavingSizingCostPerKg,
     firstVelourCharges: p.firstVelourCharges,
-    firstVelourLossPct: p.firstVelourLossPct * 100,
+    firstVelourLossPct: asPercent(p.firstVelourLossPct),
     secondVelourCharges: p.secondVelourCharges,
-    secondVelourLossPct: p.secondVelourLossPct * 100,
-    weightLossPct: p.weightLossPct * 100,
+    secondVelourLossPct: asPercent(p.secondVelourLossPct),
+    weightLossPct: asPercent(p.weightLossPct),
     transportLocalPerKg: p.transportLocalPerKg,
-    rejectionPct: p.rejectionPct * 100,
+    rejectionPct: asPercent(p.rejectionPct),
+    secondRejectionPct: asPercent(p.secondRejectionPct),
+    colorMethod: p.colorMethod,
+    yarnDyeingProcessLossPct: asPercent(p.yarnDyeingProcessLossPct),
+    washingCostPerKg: p.washingCostPerKg,
+    washingLossPct: asPercent(p.washingLossPct),
   }));
 
   const yarnRows = products.flatMap((p) =>
@@ -65,6 +72,8 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
       slot: c.slot,
       rawMaterialCode: c.rawMaterial.code,
       mixingPct: c.mixingPct,
+      dyeingCostPerKg: c.dyeingCostPerKg,
+      dyeVariant: c.dyeVariant ?? '',
     })),
   );
 
@@ -84,6 +93,11 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
         { header: 'weightLossPct', key: 'weightLossPct', width: 14 },
         { header: 'transportLocalPerKg', key: 'transportLocalPerKg', width: 16 },
         { header: 'rejectionPct', key: 'rejectionPct', width: 14 },
+        { header: 'secondRejectionPct', key: 'secondRejectionPct', width: 18 },
+        { header: 'colorMethod', key: 'colorMethod', width: 14 },
+        { header: 'yarnDyeingProcessLossPct', key: 'yarnDyeingProcessLossPct', width: 24 },
+        { header: 'washingCostPerKg', key: 'washingCostPerKg', width: 18 },
+        { header: 'washingLossPct', key: 'washingLossPct', width: 16 },
       ],
       rows: productRows,
     },
@@ -94,6 +108,8 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
         { header: 'slot', key: 'slot', width: 14 },
         { header: 'rawMaterialCode', key: 'rawMaterialCode', width: 18 },
         { header: 'mixingPct', key: 'mixingPct', width: 12 },
+        { header: 'dyeingCostPerKg', key: 'dyeingCostPerKg', width: 16 },
+        { header: 'dyeVariant', key: 'dyeVariant', width: 16 },
       ],
       rows: yarnRows,
     },
@@ -114,70 +130,116 @@ productsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single
     const rawMaterials = await prisma.rawMaterial.findMany();
     const rawMaterialByCode = new Map(rawMaterials.map((m) => [m.code.toLowerCase(), m]));
 
-    const yarnByProductCode = new Map<string, { slot: string; rawMaterialId: number; mixingPct: number }[]>();
+    const existingByCode = new Map((await prisma.product.findMany({ include: { yarnComponents: true } })).map((p) => [p.code, p]));
+
+    interface YarnRow {
+      slot: string;
+      rawMaterialId: number;
+      mixingPct: number;
+      dyeingCostPerKg?: number;
+      dyeVariant?: string;
+    }
+    const yarnByProductCode = new Map<string, YarnRow[]>();
     for (const row of yarnRows) {
-      const code = row.productCode?.trim();
+      const code = textCell(row, 'productCode');
       if (!code) continue;
       const material = rawMaterialByCode.get((row.rawMaterialCode || '').trim().toLowerCase());
       if (!material) throw new Error(`YarnComponents row for "${code}": raw material "${row.rawMaterialCode}" not found`);
+      const at = `YarnComponents row for "${code}"`;
+      const slot = textCell(row, 'slot') ?? '';
+      const dyeVariant = textCell(row, 'dyeVariant');
+      // A sheet exported before the dyeing columns existed keeps the dyeing cost already on file.
+      const onFile = existingByCode.get(code)?.yarnComponents.find((c) => c.slot === slot && c.rawMaterialId === material.id && (!dyeVariant || c.dyeVariant === dyeVariant));
       const list = yarnByProductCode.get(code) ?? [];
-      list.push({ slot: row.slot?.trim() || '', rawMaterialId: material.id, mixingPct: Number(row.mixingPct) || 0 });
+      list.push({
+        slot,
+        rawMaterialId: material.id,
+        mixingPct: numberCell(row, 'mixingPct', at) ?? 0,
+        dyeingCostPerKg: numberCell(row, 'dyeingCostPerKg', at) ?? onFile?.dyeingCostPerKg ?? undefined,
+        dyeVariant: dyeVariant ?? onFile?.dyeVariant ?? undefined,
+      });
       yarnByProductCode.set(code, list);
     }
 
-    let created = 0;
-    let updated = 0;
     const warnings: string[] = [];
-
-    for (const row of productRows) {
-      const code = row.code?.trim();
-      if (!code) continue;
+    // The whole workbook is read and checked first, so a mistake half way down can't leave some products
+    // imported and others not.
+    const ready = productRows.flatMap((row) => {
+      const code = textCell(row, 'code');
+      if (!code) return [];
+      const at = `Product "${code}"`;
 
       const yarnComponents = yarnByProductCode.get(code) ?? [];
       if (yarnComponents.length > 0) {
         const mixing = validateMixing(yarnComponents);
-        if (!mixing.ok) warnings.push(`Product "${code}": yarn mixing % totals ${mixing.total}, expected 100.`);
+        if (!mixing.ok) warnings.push(`${at}: yarn mixing % totals ${mixing.total}, expected 100.`);
       }
 
-      // Blank/missing column (e.g. a workbook exported before sourcing existed) leaves an
-      // existing product's sourcing untouched rather than resetting it to MANUFACTURED.
-      const rawSourcing = String(row.sourcingType ?? '').trim().toUpperCase();
-      let sourcingType: SourcingType | undefined;
-      if (rawSourcing) {
-        if ((SOURCING_TYPES as readonly string[]).includes(rawSourcing)) sourcingType = rawSourcing as SourcingType;
-        else warnings.push(`Product "${code}": unknown sourcingType "${row.sourcingType}" - left unchanged.`);
-      }
-
-      const data = {
-        name: row.name || undefined,
-        ...(sourcingType ? { sourcingType } : {}),
-        weavingWastagePct: Number(row.weavingWastagePct || 0) / 100,
-        weavingSizingCostPerKg: Number(row.weavingSizingCostPerKg || 0),
-        firstVelourCharges: Number(row.firstVelourCharges || 0),
-        firstVelourLossPct: Number(row.firstVelourLossPct || 0) / 100,
-        secondVelourCharges: Number(row.secondVelourCharges || 0),
-        secondVelourLossPct: Number(row.secondVelourLossPct || 0) / 100,
-        weightLossPct: Number(row.weightLossPct || 0) / 100,
-        transportLocalPerKg: Number(row.transportLocalPerKg || 0),
-        rejectionPct: Number(row.rejectionPct || 0) / 100,
+      // Blank/missing column (e.g. a workbook exported before that column existed) leaves an
+      // existing product's value untouched rather than resetting it.
+      const oneOf = <T extends string>(column: string, options: readonly T[]): T | undefined => {
+        const v = textCell(row, column)?.toUpperCase();
+        if (!v) return undefined;
+        if ((options as readonly string[]).includes(v)) return v as T;
+        warnings.push(`${at}: unknown ${column} "${row[column]}" - left unchanged.`);
+        return undefined;
       };
+      const data = {
+        name: textCell(row, 'name'),
+        sourcingType: oneOf<SourcingType>('sourcingType', SOURCING_TYPES),
+        colorMethod: oneOf('colorMethod', ['PIECE_DYED', 'YARN_DYED'] as const),
+        weavingWastagePct: percentCell(row, 'weavingWastagePct', at),
+        weavingSizingCostPerKg: numberCell(row, 'weavingSizingCostPerKg', at),
+        firstVelourCharges: numberCell(row, 'firstVelourCharges', at),
+        firstVelourLossPct: percentCell(row, 'firstVelourLossPct', at),
+        secondVelourCharges: numberCell(row, 'secondVelourCharges', at),
+        secondVelourLossPct: percentCell(row, 'secondVelourLossPct', at),
+        weightLossPct: percentCell(row, 'weightLossPct', at),
+        transportLocalPerKg: numberCell(row, 'transportLocalPerKg', at),
+        rejectionPct: percentCell(row, 'rejectionPct', at),
+        secondRejectionPct: percentCell(row, 'secondRejectionPct', at),
+        yarnDyeingProcessLossPct: percentCell(row, 'yarnDyeingProcessLossPct', at),
+        washingCostPerKg: numberCell(row, 'washingCostPerKg', at),
+        washingLossPct: percentCell(row, 'washingLossPct', at),
+      };
+      return [{ code, data, yarnComponents }];
+    });
 
-      const existing = await prisma.product.findUnique({ where: { code } });
+    let created = 0;
+    let updated = 0;
+    for (const { code, data, yarnComponents } of ready) {
+      const existing = existingByCode.get(code);
+      const recipe = yarnComponents.length > 0 ? { create: yarnComponents } : undefined;
       let productId: number;
       if (existing) {
-        await prisma.product.update({ where: { code }, data });
+        // One step: the old recipe is never gone without the new one in its place.
+        await prisma.product.update({ where: { id: existing.id }, data: { ...data, ...(recipe ? { yarnComponents: { deleteMany: {}, ...recipe } } : {}) } });
         productId = existing.id;
         updated++;
       } else {
-        const createdProduct = await prisma.product.create({ data: { code, ...data } });
-        productId = createdProduct.id;
+        const required = {
+          weavingWastagePct: data.weavingWastagePct ?? 0,
+          weavingSizingCostPerKg: data.weavingSizingCostPerKg ?? 0,
+          firstVelourCharges: data.firstVelourCharges ?? 0,
+          firstVelourLossPct: data.firstVelourLossPct ?? 0,
+          secondVelourCharges: data.secondVelourCharges ?? 0,
+          secondVelourLossPct: data.secondVelourLossPct ?? 0,
+          weightLossPct: data.weightLossPct ?? 0,
+          transportLocalPerKg: data.transportLocalPerKg ?? 0,
+          rejectionPct: data.rejectionPct ?? 0,
+        };
+        productId = (await prisma.product.create({ data: { ...data, ...required, code, yarnComponents: recipe } })).id;
         created++;
       }
-
-      if (yarnComponents.length > 0) {
-        await prisma.productYarnComponent.deleteMany({ where: { productId } });
-        await prisma.productYarnComponent.createMany({ data: yarnComponents.map((c) => ({ ...c, productId })) });
-      }
+      await recordAuditLog({
+        entityType: 'Product',
+        entityId: productId,
+        entityLabel: code,
+        action: existing ? 'UPDATE' : 'CREATE',
+        before: existing ?? null,
+        after: Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)),
+        changedById: req.user!.userId,
+      });
     }
 
     res.json({ created, updated, totalRows: productRows.length, warnings });
@@ -211,17 +273,17 @@ const yarnComponentSchema = z.object({
 const productSchema = z.object({
   code: z.string().min(1),
   name: z.string().optional(),
-  weavingWastagePct: z.number().min(0).max(1),
+  weavingWastagePct: z.number().min(0).lt(1),
   weavingSizingCostPerKg: z.number().nonnegative(),
   firstVelourCharges: z.number().nonnegative(),
-  firstVelourLossPct: z.number().min(0).max(1),
+  firstVelourLossPct: z.number().min(0).lt(1),
   secondVelourCharges: z.number().nonnegative(),
-  secondVelourLossPct: z.number().min(0).max(1),
-  weightLossPct: z.number().min(0).max(1),
+  secondVelourLossPct: z.number().min(0).lt(1),
+  weightLossPct: z.number().min(0).lt(1),
   transportLocalPerKg: z.number().nonnegative(),
-  rejectionPct: z.number().min(0).max(1),
+  rejectionPct: z.number().min(0).lt(1),
   // Optional second, sequential rejection stage (garment items, e.g. bathrobes).
-  secondRejectionPct: z.number().min(0).max(1).optional(),
+  secondRejectionPct: z.number().min(0).lt(1).optional(),
   // Color method: PIECE_DYED (default) or YARN_DYED - see schema.prisma.
   colorMethod: z.enum(['PIECE_DYED', 'YARN_DYED']).optional(),
   sourcingType: z.enum(SOURCING_TYPES).optional(),
@@ -229,16 +291,16 @@ const productSchema = z.object({
   // schema.prisma's comment on this field. Kept accepted here only so old payloads don't
   // 400; no UI writes it anymore.
   yarnDyedMoqKgOverride: z.number().positive().optional().nullable(),
-  yarnDyeingProcessLossPct: z.number().min(0).max(1).optional(),
+  yarnDyeingProcessLossPct: z.number().min(0).lt(1).optional(),
   washingCostPerKg: z.number().nonnegative().optional(),
-  washingLossPct: z.number().min(0).max(1).optional(),
+  washingLossPct: z.number().min(0).lt(1).optional(),
   yarnComponents: z.array(yarnComponentSchema).min(1),
   force: z.boolean().optional(), // bypass the mixing-% == 100 warning
 });
 
 productsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = productSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const { force, yarnComponents, ...productData } = parsed.data;
   const mixing = validateMixing(yarnComponents);
@@ -270,7 +332,7 @@ productsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =>
 
 productsRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = productSchema.partial().safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const id = Number(req.params.id);
   const { force, yarnComponents, ...productData } = parsed.data;
@@ -286,14 +348,13 @@ productsRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) 
         total: mixing.total,
       });
     }
-    await prisma.productYarnComponent.deleteMany({ where: { productId: id } });
   }
 
   const product = await prisma.product.update({
     where: { id },
     data: {
       ...productData,
-      ...(yarnComponents ? { yarnComponents: { create: yarnComponents } } : {}),
+      ...(yarnComponents ? { yarnComponents: { deleteMany: {}, create: yarnComponents } } : {}),
     },
     include: { yarnComponents: true },
   });
@@ -316,13 +377,13 @@ const accessoryDefaultSchema = z.object({
 
 productsRouter.put('/:id/accessories', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = z.array(accessoryDefaultSchema).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const productId = Number(req.params.id);
-  await prisma.productAccessory.deleteMany({ where: { productId } });
-  await prisma.productAccessory.createMany({
-    data: parsed.data.map((a) => ({ ...a, productId })),
-  });
+  await prisma.$transaction([
+    prisma.productAccessory.deleteMany({ where: { productId } }),
+    prisma.productAccessory.createMany({ data: parsed.data.map((a) => ({ ...a, productId })) }),
+  ]);
   const accessories = await prisma.productAccessory.findMany({
     where: { productId },
     include: { accessoryType: true },

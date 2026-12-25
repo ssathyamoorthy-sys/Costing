@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
+import { parseDay } from '../lib/dates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { recordAuditLog } from '../lib/auditLog';
 
@@ -24,12 +26,14 @@ const schema = z.object({
 
 exchangeRatesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
+  const validFrom = parseDay(parsed.data.validFrom);
+  if (!validFrom) return res.status(400).json({ error: 'Pick a valid date for this rate.' });
   const rate = await prisma.exchangeRate.create({
     data: {
       currency: parsed.data.currency,
       ratePerInr: parsed.data.ratePerInr,
-      validFrom: new Date(parsed.data.validFrom),
+      validFrom,
       enteredById: req.user!.userId,
     },
   });

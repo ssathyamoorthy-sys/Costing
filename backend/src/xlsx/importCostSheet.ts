@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { cellText as displayedText } from './helpers';
 
 // Mirrors the exact row labels writeItemSheet() in detailedExport.ts puts in column A -
 // these two files must be kept in sync, since this is a label-based (not position-based)
@@ -26,7 +27,9 @@ const LABELS = {
   wcInterest: 'W.C. Interest %',
   freightExport: 'Export freight / Kg',
   lcInterest: 'LC Interest %',
-  margin: 'Margin % (negative adds margin)',
+  margin: 'Margin %',
+  // Files downloaded before the label was corrected (a negative margin lowers the price) still carry this one.
+  marginOld: 'Margin % (negative adds margin)',
   commission: 'Commission %',
 };
 
@@ -66,11 +69,12 @@ export interface ParsedItemSheet {
 }
 
 function cellText(ws: ExcelJS.Worksheet, row: number, col: number): string {
-  return String(ws.getCell(row, col).value ?? '').trim();
+  return displayedText(ws.getCell(row, col).value).trim();
 }
 function cellNumber(ws: ExcelJS.Worksheet, row: number, col: number): number | null {
   const v = ws.getCell(row, col).value;
   if (typeof v === 'number') return v;
+  if (v == null || (typeof v === 'string' && !v.trim())) return null; // an emptied cell is "no change", not zero
   if (v && typeof v === 'object' && 'result' in (v as any)) {
     const r = (v as any).result;
     return typeof r === 'number' ? r : null;
@@ -155,7 +159,7 @@ export function parseCostSheetWorkbook(wb: ExcelJS.Workbook): ParsedItemSheet[] 
     }
 
     const freightRow = findRowByLabel(ws, LABELS.freightExport);
-    const marginRow = findRowByLabel(ws, LABELS.margin);
+    const marginRow = findRowByLabel(ws, LABELS.margin) ?? findRowByLabel(ws, LABELS.marginOld);
     const commissionRow = findRowByLabel(ws, LABELS.commission);
     const wcRow = findRowByLabel(ws, LABELS.wcInterest);
     const lcRow = findRowByLabel(ws, LABELS.lcInterest);

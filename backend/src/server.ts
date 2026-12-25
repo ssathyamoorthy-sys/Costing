@@ -61,6 +61,15 @@ app.use('/api/catalogues', cataloguesRouter);
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // Problems with the request itself, from express.json(), multer or a malformed id in the URL.
+  if (err?.type === 'entity.too.large' || err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'That file is too large to upload.' });
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request could not be read.' });
+  if (err?.name === 'MulterError') return res.status(400).json({ error: `Upload failed: ${err.message}.` });
+  if (err instanceof Prisma.PrismaClientValidationError) {
+    // Almost always /quotes/abc - an id that isn't a number. Logged in case it is a real mistake.
+    console.error(err);
+    return res.status(400).json({ error: 'That address or value is not valid.' });
+  }
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
       const fields = ((err.meta?.target as string[] | undefined) ?? []).join(', ') || 'this value';
@@ -68,6 +77,9 @@ app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: 
     }
     if (err.code === 'P2025') {
       return res.status(404).json({ error: 'Not found' });
+    }
+    if (err.code === 'P2003') {
+      return res.status(409).json({ error: 'This is linked to other records (or refers to one that no longer exists), so it could not be saved or removed.' });
     }
   }
   console.error(err);

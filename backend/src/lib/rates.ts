@@ -1,50 +1,48 @@
+import { endOfDay, startOfDay } from './dates';
 import { prisma } from './prisma';
 
 export interface ResolvedRate {
-  pricePerKg: number;
   rateId: number;
-  isStale: boolean; // true if no rate is valid for "today" and we fell back to the last approved one
+  pricePerKg: number;
+  isStale: boolean;
   validFrom: Date;
   validTo: Date | null;
 }
 
+export interface ApprovedRate {
+  id: number;
+  pricePerKg: number;
+  validFrom: Date;
+  validTo: Date | null;
+  approvedAt: Date | null;
+}
+
 /**
- * Resolve the raw material price to use right now: the currently-valid
- * approved rate, or - if none is valid today - the most recent approved rate
- * with a "stale" flag so callers can surface a warning (per product decision:
- * warn and continue with the previous price rather than blocking costing).
+ * Picks the rate that applies on `asOf`, out of a material's APPROVED rates.
+ *
+ * Validity is by whole days: a rate valid until the 25th still counts all through the 25th. The one
+ * that started on the latest day wins; when a rate was replaced on the day it started, the one approved
+ * last does.
+ *
+ * If nothing is valid on that day (a renewal is overdue), falls back to the last rate that had started,
+ * flagged as stale - the business rule is to warn and carry on with the previous price rather than block
+ * costing.
  */
+export function pickRate(rates: ApprovedRate[], asOf: Date): ResolvedRate | null {
+  const newestFirst = [...rates].sort(
+    (a, b) =>
+      startOfDay(b.validFrom).getTime() - startOfDay(a.validFrom).getTime() ||
+      (b.approvedAt?.getTime() ?? 0) - (a.approvedAt?.getTime() ?? 0) ||
+      b.id - a.id,
+  );
+  const started = newestFirst.filter((r) => r.validFrom <= endOfDay(asOf));
+  const current = started.find((r) => !r.validTo || r.validTo >= startOfDay(asOf));
+  const rate = current ?? started[0] ?? newestFirst[newestFirst.length - 1];
+  if (!rate) return null;
+  return { rateId: rate.id, pricePerKg: rate.pricePerKg, isStale: !current, validFrom: rate.validFrom, validTo: rate.validTo };
+}
+
+/** The rate for a raw material as of the given date - see pickRate. Null when it has never had one approved. */
 export async function resolveCurrentRate(rawMaterialId: number, asOf: Date = new Date()): Promise<ResolvedRate | null> {
-  const current = await prisma.rawMaterialRate.findFirst({
-    where: {
-      rawMaterialId,
-      status: 'APPROVED',
-      validFrom: { lte: asOf },
-      OR: [{ validTo: null }, { validTo: { gte: asOf } }],
-    },
-    orderBy: { validFrom: 'desc' },
-  });
-  if (current) {
-    return {
-      pricePerKg: current.pricePerKg,
-      rateId: current.id,
-      isStale: false,
-      validFrom: current.validFrom,
-      validTo: current.validTo,
-    };
-  }
-
-  const lastApproved = await prisma.rawMaterialRate.findFirst({
-    where: { rawMaterialId, status: 'APPROVED' },
-    orderBy: { validFrom: 'desc' },
-  });
-  if (!lastApproved) return null;
-
-  return {
-    pricePerKg: lastApproved.pricePerKg,
-    rateId: lastApproved.id,
-    isStale: true,
-    validFrom: lastApproved.validFrom,
-    validTo: lastApproved.validTo,
-  };
+  return pickRate(await prisma.rawMaterialRate.findMany({ where: { rawMaterialId, status: 'APPROVED' } }), asOf);
 }

@@ -18,6 +18,18 @@ export function buildWorkbook(sheets: { name: string; columns: ColumnDef[]; rows
   return wb;
 }
 
+/** What a cell shows, as text: a formula's result, rich text joined up, a link's label, a date as YYYY-MM-DD. */
+export function cellText(value: unknown): string {
+  if (value == null) return '';
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10);
+  if (typeof value !== 'object') return String(value);
+  const v = value as { result?: unknown; text?: unknown; richText?: { text?: string }[]; formula?: string; sharedFormula?: string; error?: string };
+  if (Array.isArray(v.richText)) return v.richText.map((t) => t.text ?? '').join('');
+  if ('formula' in v || 'sharedFormula' in v || 'result' in v) return cellText(v.result);
+  if ('text' in v) return cellText(v.text);
+  return ''; // an error value such as #REF! has nothing usable in it
+}
+
 export async function parseWorkbookSheet(buffer: Buffer, sheetName: string): Promise<Record<string, string>[]> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer as any);
@@ -27,7 +39,7 @@ export async function parseWorkbookSheet(buffer: Buffer, sheetName: string): Pro
   const headerRow = ws.getRow(1);
   const headers: string[] = [];
   headerRow.eachCell((cell, colNumber) => {
-    headers[colNumber] = String(cell.value ?? '').trim();
+    headers[colNumber] = cellText(cell.value).trim();
   });
 
   const rows: Record<string, string>[] = [];
@@ -38,8 +50,7 @@ export async function parseWorkbookSheet(buffer: Buffer, sheetName: string): Pro
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       const key = headers[colNumber];
       if (!key) return;
-      const value = cell.value;
-      const str = value == null ? '' : typeof value === 'object' && 'text' in (value as any) ? (value as any).text : String(value);
+      const str = cellText(cell.value);
       if (str !== '') hasValue = true;
       obj[key] = str;
     });
@@ -76,15 +87,7 @@ export async function dumpWorkbookAsText(buffer: Buffer, maxRowsPerSheet = 200, 
       const row = ws.getRow(r);
       const cells: string[] = [];
       for (let c = 1; c <= ws.columnCount; c++) {
-        const value = row.getCell(c).value;
-        const str =
-          value == null
-            ? ''
-            : typeof value === 'object' && 'text' in (value as any)
-              ? (value as any).text
-              : typeof value === 'object' && 'result' in (value as any)
-                ? String((value as any).result)
-                : String(value);
+        const str = cellText(row.getCell(c).value);
         if (str !== '') cells.push(`${colLetter(c)}=${str}`);
       }
       if (cells.length) parts.push(`Row ${r}: ` + cells.join(' | '));

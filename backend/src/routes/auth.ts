@@ -14,9 +14,10 @@ const loginSchema = z.object({
 
 authRouter.post('/login', async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'username and password are required' });
+  if (!parsed.success) return res.status(400).json({ error: 'Enter your username and password.' });
 
-  const { username, password } = parsed.data;
+  const username = parsed.data.username.trim();
+  const { password } = parsed.data;
 
   const throttle = checkLoginThrottle(username);
   if (throttle.blocked) {
@@ -26,13 +27,13 @@ authRouter.post('/login', async (req, res) => {
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user || !user.active) {
     recordLoginFailure(username);
-    return res.status(401).json({ error: 'Invalid credentials' });
+    return res.status(401).json({ error: 'Wrong username or password' });
   }
 
   const valid = await comparePassword(password, user.passwordHash);
   if (!valid) {
     recordLoginFailure(username);
-    return res.status(401).json({ error: 'Invalid credentials' });
+    return res.status(401).json({ error: 'Wrong username or password' });
   }
   recordLoginSuccess(username);
 
@@ -63,7 +64,8 @@ authRouter.post('/change-password', requireAuth, async (req, res) => {
   if (!user) return res.status(404).json({ error: 'User not found' });
 
   const valid = await comparePassword(currentPassword, user.passwordHash);
-  if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
+  // 400, not 401: the session is fine, so the app must not treat this as being signed out.
+  if (!valid) return res.status(400).json({ error: 'Current password is incorrect' });
 
   const passwordHash = await hashPassword(newPassword);
   await prisma.user.update({ where: { id: user.id }, data: { passwordHash } });

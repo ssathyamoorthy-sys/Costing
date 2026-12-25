@@ -2,10 +2,13 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { resolveCurrentRate } from '../lib/rates';
+import { parseDay, startOfDay } from '../lib/dates';
 import { notifyRole, notifyUser } from '../lib/notify';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
+import { numberCell } from '../xlsx/importValues';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -29,14 +32,14 @@ const materialSchema = z.object({
 
 rawMaterialsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = materialSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const material = await prisma.rawMaterial.create({ data: parsed.data });
   res.status(201).json(material);
 });
 
 rawMaterialsRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = materialSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const material = await prisma.rawMaterial.update({ where: { id: Number(req.params.id) }, data: parsed.data });
   res.json(material);
 });
@@ -72,6 +75,8 @@ rawMaterialsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.si
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   try {
     const rows = await parseWorkbookSheet(req.file.buffer, 'RawMaterials');
+    // Read every price first, so a typing mistake stops the import before anything is saved.
+    const prices = new Map(rows.map((row) => [row, numberCell(row, 'pricePerKg', `Raw material "${row.code?.trim()}"`)]));
     let created = 0;
     let updated = 0;
     let ratesAdded = 0;
@@ -85,8 +90,8 @@ rawMaterialsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.si
       if (existing) updated++;
       else created++;
 
-      const price = Number(row.pricePerKg);
-      if (row.pricePerKg && !Number.isNaN(price) && price > 0) {
+      const price = prices.get(row) ?? 0;
+      if (price > 0) {
         const current = await resolveCurrentRate(material.id);
         if (!current || current.pricePerKg !== price) {
           await prisma.rawMaterialRate.updateMany({
@@ -136,31 +141,37 @@ rawMaterialsRouter.get('/:id/rates', async (req, res) => {
 
 const newRateSchema = z.object({
   pricePerKg: z.number().positive(),
-  validFrom: z.string().datetime().or(z.string().min(1)),
-  validTo: z.string().datetime().or(z.string().min(1)).optional().nullable(),
+  validFrom: z.string().min(1),
+  validTo: z.string().min(1).optional().nullable(),
 });
 
 rawMaterialsRouter.post('/:id/rates', requireRole('PURCHASE', 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = newRateSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
+
+  const validFrom = parseDay(parsed.data.validFrom);
+  const validTo = parsed.data.validTo ? parseDay(parsed.data.validTo) : null;
+  if (!validFrom || (parsed.data.validTo && !validTo)) return res.status(400).json({ error: 'Pick valid dates for this rate.' });
+  if (validTo && startOfDay(validTo) < startOfDay(validFrom)) return res.status(400).json({ error: 'Valid to must be on or after valid from.' });
 
   const rawMaterialId = Number(req.params.id);
+  const material = await prisma.rawMaterial.findUnique({ where: { id: rawMaterialId } });
+  if (!material) return res.status(404).json({ error: 'Raw material not found' });
   const rate = await prisma.rawMaterialRate.create({
     data: {
       rawMaterialId,
       pricePerKg: parsed.data.pricePerKg,
-      validFrom: new Date(parsed.data.validFrom),
-      validTo: parsed.data.validTo ? new Date(parsed.data.validTo) : null,
+      validFrom,
+      validTo,
       status: 'PENDING',
       enteredById: req.user!.userId,
     },
   });
 
-  const material = await prisma.rawMaterial.findUnique({ where: { id: rawMaterialId } });
   await notifyRole(
     'SUPERVISOR',
     'Rate approval needed',
-    `New rate ₹${parsed.data.pricePerKg}/kg submitted for "${material?.code}" - awaiting your approval.`,
+    `New rate ₹${parsed.data.pricePerKg}/kg submitted for "${material.code}" - awaiting your approval.`,
   );
 
   res.status(201).json(rate);
@@ -170,6 +181,7 @@ rawMaterialsRouter.post('/rates/:rateId/approve', requireRole('SUPERVISOR', 'ADM
   const rateId = Number(req.params.rateId);
   const toApprove = await prisma.rawMaterialRate.findUnique({ where: { id: rateId } });
   if (!toApprove) return res.status(404).json({ error: 'Rate not found' });
+  if (toApprove.status !== 'PENDING') return res.status(409).json({ error: `This rate was already ${toApprove.status.toLowerCase()}. Refresh to see the latest.` });
 
   // Close out any still-open approved rate for the same material so "current rate"
   // is never ambiguous between two open-ended APPROVED rows.
@@ -195,6 +207,9 @@ rawMaterialsRouter.post('/rates/:rateId/approve', requireRole('SUPERVISOR', 'ADM
 rawMaterialsRouter.post('/rates/:rateId/reject', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const rateId = Number(req.params.rateId);
   const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+  const toReject = await prisma.rawMaterialRate.findUnique({ where: { id: rateId } });
+  if (!toReject) return res.status(404).json({ error: 'Rate not found' });
+  if (toReject.status !== 'PENDING') return res.status(409).json({ error: `This rate was already ${toReject.status.toLowerCase()}. Refresh to see the latest.` });
   const rate = await prisma.rawMaterialRate.update({
     where: { id: rateId },
     data: { status: 'REJECTED', approvedById: req.user!.userId, approvedAt: new Date(), rejectReason: reason },

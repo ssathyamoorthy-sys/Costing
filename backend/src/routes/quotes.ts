@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { validationMessage } from '../lib/validationMessage';
 import { requireAuth, requireRole } from '../middleware/auth';
 import {
   computeSet,
@@ -30,12 +32,36 @@ import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataCont
 import { MERCHANDISING_ROLES, isOnTeamOf, teamMemberIds } from '../lib/team';
 import { figuresAtFixedPrice, GREIGE_MATERIAL_LABEL, greigeVariantInputs, solveBreakEven } from '../costing/greigeScenario';
 import { effectiveSourcingType, sourcingOverrides } from '../costing/sourcing';
+import { carryItemOverrides, matchSegment } from '../costing/carryOver';
+import { itemSizeText } from '../lib/itemSize';
+import { canSeeCosts, customerForRole } from '../lib/costVisibility';
+import { attachmentHeader, uploadedFileName } from '../lib/fileNames';
 import { buildGreigeComparisonWorkbook } from '../xlsx/buildGreigeComparisonWorkbook';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 export const quotesRouter = Router();
 quotesRouter.use(requireAuth);
+
+// Every column of a quote except the attached Purchase Order's bytes (up to 10 MB), which only the
+// download route needs - anything that answers with a quote selects these instead.
+const quoteColumns = Object.fromEntries(
+  Object.values(Prisma.QuoteScalarFieldEnum)
+    .filter((f) => f !== 'purchaseOrderData')
+    .map((f) => [f, true]),
+) as Omit<Record<Prisma.QuoteScalarFieldEnum, true>, 'purchaseOrderData'>;
+
+// The margin, commission and interest a customer is priced at are cost data as well: they are
+// removed from the customer and the quote's own overrides for anyone who can't see the breakup.
+function sanitizeQuoteTerms<T extends object>(quote: T, role: string): T {
+  if (canSeeCosts(role)) return quote;
+  const copy = { ...quote } as Record<string, unknown>;
+  for (const k of ['marginPctOverride', 'commissionPctOverride', 'wcInterestPctOverride', 'lcInterestPctOverride', 'freightExportPerKgOverride']) {
+    if (k in copy) copy[k] = null;
+  }
+  if (copy.customer && typeof copy.customer === 'object') copy.customer = customerForRole(copy.customer as Parameters<typeof customerForRole>[0], role);
+  return copy as T;
+}
 
 // Merchandisers see only the final rates, never the underlying cost build-up (yarn cost,
 // weaving/velour/processing charges, margin, etc.) - those stay Supervisor/Admin-only.
@@ -61,6 +87,7 @@ function sanitizeLineForRole<T extends { segments: { items: { costBreakupJson: s
 ): T {
   return {
     ...line,
+    ...('marginPctOverride' in line && !canSeeCosts(role) ? { marginPctOverride: null } : {}),
     segments: line.segments.map((seg) => ({
       ...seg,
       // The greige purchase price is cost data like the breakup: other roles only learn that this
@@ -141,32 +168,56 @@ async function computeLineLive(quoteLineId: number, opts: { ignoreGreige?: boole
 // Recomputes every item in a quote line (Set) off current rates/overrides and writes the
 // fresh cost breakup back to the DB. Shared by anything that changes a pricing input for
 // an existing line: material overrides, and quote-level margin/commission/interest overrides.
+type LiveLine = NonNullable<Awaited<ReturnType<typeof computeLineLive>>>;
+
+async function saveLivePrice({ line, allSegments, result }: LiveLine) {
+  await prisma.$transaction([
+    ...allSegments.flatMap((seg, si) =>
+      seg.items.map((item, ii) => {
+        const computedItem = result.segments[si].items[ii];
+        return prisma.quoteLineSegmentItem.update({
+          where: { id: item.id },
+          data: {
+            pieceWeightGrams: computedItem.pieceWeightGrams,
+            qtyKg: computedItem.qtyKg,
+            costBreakupJson: JSON.stringify(computedItem.breakup),
+            costInputsJson: JSON.stringify(computedItem.resolvedInputs),
+          },
+        });
+      }),
+    ),
+    prisma.quoteLine.update({ where: { id: line.id }, data: { costBreakupJson: JSON.stringify({ ratePerSet: result.ratePerSet }) } }),
+  ]);
+}
+
 async function recomputeLine(quoteLineId: number) {
   const live = await computeLineLive(quoteLineId);
   if (!live) return;
-  const { allSegments, result } = live;
+  await saveLivePrice(live);
+  return live.result.warnings;
+}
 
-  for (let si = 0; si < allSegments.length; si++) {
-    for (let ii = 0; ii < allSegments[si].items.length; ii++) {
-      const computedItem = result.segments[si].items[ii];
-      await prisma.quoteLineSegmentItem.update({
-        where: { id: allSegments[si].items[ii].id },
-        data: {
-          pieceWeightGrams: computedItem.pieceWeightGrams,
-          qtyKg: computedItem.qtyKg,
-          costBreakupJson: JSON.stringify(computedItem.breakup),
-          costInputsJson: JSON.stringify(computedItem.resolvedInputs),
-        },
-      });
+// Changes one pricing input and re-prices the lines it affects - all of it or none of it. Every
+// line is priced before any price is written, so an input the costing can't work with (margin +
+// commission of 100%, say) is put back and the quote is left exactly as it was.
+async function changeAndReprice(
+  opts: { quoteId: number; userId: number; lineIds: number[]; change: () => Promise<unknown>; undo: () => Promise<unknown> },
+): Promise<{ ok: true; warnings: string[] } | { ok: false; error: string }> {
+  const revisionId = await snapshotIfNeeded(opts.quoteId, opts.userId);
+  await opts.change();
+  const priced: LiveLine[] = [];
+  try {
+    for (const lineId of opts.lineIds) {
+      const live = await computeLineLive(lineId);
+      if (live) priced.push(live);
     }
+  } catch (err: any) {
+    await opts.undo();
+    if (revisionId) await prisma.quoteRevision.delete({ where: { id: revisionId } });
+    return { ok: false, error: err.message };
   }
-
-  await prisma.quoteLine.update({
-    where: { id: quoteLineId },
-    data: { costBreakupJson: JSON.stringify({ ratePerSet: result.ratePerSet }) },
-  });
-
-  return result.warnings;
+  for (const live of priced) await saveLivePrice(live);
+  return { ok: true, warnings: [...new Set(priced.flatMap((l) => l.result.warnings))] };
 }
 
 // Once locked, no price-mutating action is allowed for anyone except Admin (an emergency
@@ -186,9 +237,10 @@ async function assertNotLocked(quoteId: number, role: string): Promise<{ ok: tru
 // has actually seen a price (APPROVED or SENT) - this is how negotiation rounds stay
 // visible as history without needing a separate "start new round" step. A no-op on a
 // DRAFT/PENDING_APPROVAL quote, since nothing has been quoted to the customer yet.
-async function snapshotIfNeeded(quoteId: number, userId: number) {
+// Returns the new revision's id, so a change that then fails can take its snapshot back.
+async function snapshotIfNeeded(quoteId: number, userId: number): Promise<number | null> {
   const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { lines: true } });
-  if (!quote || quote.locked || !['APPROVED', 'SENT'].includes(quote.status)) return;
+  if (!quote || quote.locked || !['APPROVED', 'SENT'].includes(quote.status)) return null;
 
   const snapshot = {
     quote: {
@@ -209,9 +261,10 @@ async function snapshotIfNeeded(quoteId: number, userId: number) {
   };
 
   const last = await prisma.quoteRevision.findFirst({ where: { quoteId }, orderBy: { revisionNo: 'desc' } });
-  await prisma.quoteRevision.create({
+  const revision = await prisma.quoteRevision.create({
     data: { quoteId, revisionNo: (last?.revisionNo ?? 0) + 1, snapshotJson: JSON.stringify(snapshot), createdById: userId },
   });
+  return revision.id;
 }
 
 const lineFull = {
@@ -261,12 +314,10 @@ quotesRouter.get('/', async (req, res) => {
   else if (role === 'SENIOR_MERCHANDISER') where = { createdById: { in: [userId, ...(await teamMemberIds(userId))] } };
   const quotes = await prisma.quote.findMany({
     where,
-    include: { customer: true, createdBy: { select: { name: true } }, lines: { include: lineFull } },
+    select: { ...quoteColumns, customer: true, createdBy: { select: { name: true } }, lines: { include: lineFull } },
     orderBy: { createdAt: 'desc' },
   });
-  // The PO file's bytes have no business being in a list payload - its presence/metadata
-  // (filename, uploadedAt) stays, just not the blob itself.
-  res.json(quotes.map((q) => ({ ...q, purchaseOrderData: undefined, lines: sanitizeLinesForRole(q.lines, req.user!.role) })));
+  res.json(quotes.map((q) => ({ ...sanitizeQuoteTerms(q, role), lines: sanitizeLinesForRole(q.lines, role) })));
 });
 
 // Dashboard notification counts - cheap counts only (no nested lines/segments/items).
@@ -278,7 +329,8 @@ quotesRouter.get('/counts', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res
 quotesRouter.get('/:id', async (req, res) => {
   const quote = await prisma.quote.findUnique({
     where: { id: Number(req.params.id) },
-    include: {
+    select: {
+      ...quoteColumns,
       customer: true,
       // managerId lets the page know whether the viewer is this quote's owner's manager
       // (they may send it back for correction, but not edit or approve it).
@@ -293,8 +345,7 @@ quotesRouter.get('/:id', async (req, res) => {
   if (!quote) return res.status(404).json({ error: 'Not found' });
   const visErr = await visibilityError(quote, req.user!);
   if (visErr) return res.status(visErr.status).json({ error: visErr.error });
-  // Same reasoning as the list endpoint above - metadata only, never the blob itself.
-  res.json({ ...quote, purchaseOrderData: undefined, lines: sanitizeLinesForRole(quote.lines, req.user!.role) });
+  res.json({ ...sanitizeQuoteTerms(quote, req.user!.role), lines: sanitizeLinesForRole(quote.lines, req.user!.role) });
 });
 
 // --- Cost-revision drift: diff each line's resolved master-data inputs (yarn rate, weaving
@@ -442,7 +493,7 @@ quotesRouter.get('/:id/customer-pricing-history', async (req, res) => {
         articleRef: seg.quoteLine.articleRef,
         productCode: seg.product.code,
         itemType: item.itemType.name,
-        size: `${item.widthCm}x${item.lengthCm}`,
+        size: itemSizeText(item),
         color: seg.quoteLine.color,
         currency: q.currency,
         ratePerKg: b?.ratePerKg?.[q.currency] ?? null,
@@ -799,7 +850,7 @@ quotesRouter.post('/:id/apply-revised-costs', requireRole(...MERCHANDISING_ROLES
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
   const parsed = applyRevisedCostsSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const acceptedBySegment = new Map(parsed.data.accepted.map((a) => [a.segmentId, new Set(a.keys)]));
   if (acceptedBySegment.size === 0) return res.json({ warnings: [] });
@@ -958,8 +1009,9 @@ quotesRouter.get('/:id/xlsx', async (req, res) => {
           item: item.itemType.name,
           quality: seg.product.name || seg.product.code,
           pileYarn: pileYarnDescription(seg),
-          width: item.widthCm,
-          length: item.lengthCm,
+          // A garment (bathrobe) has no width or length to print.
+          width: item.fabricConsumptionSqm ? '' : item.widthCm,
+          length: item.fabricConsumptionSqm ? '' : item.lengthCm,
           gsm: item.gsm,
           color: line.color,
           articleRef: line.articleRef || '',
@@ -1310,6 +1362,15 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
     return res.json({ changed: false, warnings: warnings.length ? warnings : ['Nothing in this file differs from the current quote.'] });
   }
 
+  // Checked before anything is saved: the costing can't price a set at 100% margin + commission.
+  const newCommission = quoteUpdate.commissionPctOverride ?? currentCommission;
+  for (const [i, line] of quote.lines.entries()) {
+    const margin = lineUpdates.get(line.id)?.marginPctOverride ?? line.marginPctOverride ?? quote.marginPctOverride ?? quote.customer.marginPct;
+    if (margin + newCommission >= 1) {
+      return res.status(422).json({ error: `Set #${i + 1}: margin + commission in this file comes to ${((margin + newCommission) * 100).toFixed(1)}%, which can't be priced. Nothing was changed.` });
+    }
+  }
+
   await snapshotIfNeeded(quoteId, req.user!.userId);
 
   for (const change of materialChanges) {
@@ -1361,10 +1422,17 @@ quotesRouter.post('/:id/import-costsheet', requireRole('SUPERVISOR', 'ADMIN'), u
     await prisma.quoteLineSegmentItemPackaging.update({ where: { id: change.packagingChargeId }, data: { ratePerPiece: change.ratePerPiece } });
   }
 
+  // Commission, interest and export freight belong to the whole quote, so changing one re-prices every
+  // set - including sets whose sheets were removed from the file.
+  const lineIdsToReprice = Object.keys(quoteUpdate).length > 0 ? quote.lines.map((l) => l.id) : [...affectedLineIds];
   const recomputeWarnings: string[] = [];
-  for (const lineId of affectedLineIds) {
-    const w = await recomputeLine(lineId);
-    if (w) recomputeWarnings.push(...w);
+  for (const lineId of lineIdsToReprice) {
+    try {
+      const w = await recomputeLine(lineId);
+      if (w) recomputeWarnings.push(...w);
+    } catch (err: any) {
+      recomputeWarnings.push(`Set #${quote.lines.findIndex((l) => l.id === lineId) + 1} could not be re-priced and still shows its earlier price: ${err.message}`);
+    }
   }
 
   res.json({
@@ -1395,7 +1463,7 @@ const createQuoteSchema = z.object({
 
 quotesRouter.post('/', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = createQuoteSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const customer = await prisma.customer.findUnique({ where: { id: parsed.data.customerId } });
   if (!customer) return res.status(404).json({ error: 'Customer not found' });
@@ -1588,7 +1656,7 @@ const detailsSchema = z.object({
 quotesRouter.put('/:id/details', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const quoteId = Number(req.params.id);
   const parsed = detailsSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const isSupervisor = req.user!.role === 'SUPERVISOR' || req.user!.role === 'ADMIN';
   const check = await assertEditableByOwner(quoteId, req.user!.userId, isSupervisor);
@@ -1650,7 +1718,7 @@ const lineSchema = z.object({
   color: z.string().min(1),
   articleRef: z.string().trim().min(1).optional().nullable(),
   qtySets: z.number().int().positive(),
-  targetPrice: z.number().optional(),
+  targetPrice: z.number().positive().nullable().optional(),
   segments: z.array(segmentSchema).min(1),
 });
 
@@ -1678,6 +1746,12 @@ function buildSegmentsCreateInput(segments: Awaited<ReturnType<typeof computeSet
     productId: seg.productId,
     sortOrder: i,
     greigePricePerKg: seg.greigePricePerKg ?? undefined,
+    weavingSizingCostPerKgOverride: seg.kept?.weavingSizingCostPerKgOverride,
+    firstVelourChargesOverride: seg.kept?.firstVelourChargesOverride,
+    secondVelourChargesOverride: seg.kept?.secondVelourChargesOverride,
+    transportLocalPerKgOverride: seg.kept?.transportLocalPerKgOverride,
+    washingCostPerKgOverride: seg.kept?.washingCostPerKgOverride,
+    materialOverrides: seg.kept?.materialOverrides.length ? { create: seg.kept.materialOverrides } : undefined,
     yarnComponents: { create: seg.yarnComponents },
     items: {
       create: seg.items.map((item) => ({
@@ -1688,6 +1762,9 @@ function buildSegmentsCreateInput(segments: Awaited<ReturnType<typeof computeSet
         gsm: item.gsm,
         qtyPerSet: item.qtyPerSet,
         hsnCodeId: item.hsnCodeId ?? undefined,
+        stitchingCostPerKgOverride: item.stitchingCostPerKgOverride,
+        stitchingCostPerPieceOverride: item.stitchingCostPerPieceOverride,
+        packingCostPerKgOverride: item.packingCostPerKgOverride,
         pieceWeightGrams: item.pieceWeightGrams,
         qtyKg: item.qtyKg,
         costBreakupJson: JSON.stringify(item.breakup),
@@ -1709,7 +1786,7 @@ quotesRouter.post('/:id/lines', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR'
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
   const parsed = lineSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   try {
     const result = await computeSet({ quoteId, color: parsed.data.color, qtySets: parsed.data.qtySets, segments: parsed.data.segments as SegmentInput[] });
@@ -1720,7 +1797,7 @@ quotesRouter.post('/:id/lines', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR'
         color: parsed.data.color,
         articleRef: parsed.data.articleRef ?? undefined,
         qtySets: parsed.data.qtySets,
-        targetPrice: parsed.data.targetPrice,
+        targetPrice: parsed.data.targetPrice ?? null,
         costBreakupJson: JSON.stringify({ ratePerSet: result.ratePerSet }),
         segments: { create: buildSegmentsCreateInput(result.segments) },
       },
@@ -1744,35 +1821,36 @@ quotesRouter.put('/:id/lines/:lineId', requireRole(...MERCHANDISING_ROLES, 'SUPE
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
   const parsed = lineSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
-  const existing = await prisma.quoteLine.findUnique({ where: { id: lineId } });
+  const existing = await prisma.quoteLine.findUnique({
+    where: { id: lineId },
+    include: { segments: { orderBy: { sortOrder: 'asc' }, include: { items: { include: { accessoryOverrides: true } } } } },
+  });
   if (!existing || existing.quoteId !== quoteId) return res.status(404).json({ error: 'Line not found' });
 
-  await snapshotIfNeeded(quoteId, req.user!.userId);
-
   try {
-    // Compute against the OLD segments still on file, so segment-level material overrides
-    // already set by a supervisor carry over to the edited set.
-    const result = await computeSet({
-      quoteId,
-      color: parsed.data.color,
-      qtySets: parsed.data.qtySets,
-      segments: parsed.data.segments as SegmentInput[],
-      quoteLineId: lineId,
-    });
+    // What a Supervisor set on this Set's segments and items (yarn prices, process costs, accessory
+    // costs) isn't on the edit form, so it is carried onto the edited rows - see costing/carryOver.ts.
+    // Segment-level values are picked up inside computeSet, which still sees the old segments on file.
+    const segments = (parsed.data.segments as SegmentInput[]).map((seg, i) => ({
+      ...seg,
+      items: carryItemOverrides(seg.items, matchSegment(existing.segments, i, seg.productId)?.items ?? []),
+    }));
+    const result = await computeSet({ quoteId, color: parsed.data.color, qtySets: parsed.data.qtySets, segments, quoteLineId: lineId });
 
-    await prisma.quoteLineSegment.deleteMany({ where: { quoteLineId: lineId } });
-
+    // Only now that the new version is known to price: keep the old price as a revision, then swap the
+    // rows in one step so a failure can never leave the set without its segments.
+    await snapshotIfNeeded(quoteId, req.user!.userId);
     const line = await prisma.quoteLine.update({
       where: { id: lineId },
       data: {
         color: parsed.data.color,
         articleRef: parsed.data.articleRef ?? null,
         qtySets: parsed.data.qtySets,
-        targetPrice: parsed.data.targetPrice,
+        targetPrice: parsed.data.targetPrice ?? null,
         costBreakupJson: JSON.stringify({ ratePerSet: result.ratePerSet }),
-        segments: { create: buildSegmentsCreateInput(result.segments) },
+        segments: { deleteMany: {}, create: buildSegmentsCreateInput(result.segments) },
       },
       include: lineFull,
     });
@@ -1792,9 +1870,13 @@ quotesRouter.delete('/:id/lines/:lineId', requireRole(...MERCHANDISING_ROLES, 'S
   const lockCheck = await assertNotLocked(quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
+  const lineId = Number(req.params.lineId);
+  const line = await prisma.quoteLine.findUnique({ where: { id: lineId }, select: { quoteId: true } });
+  if (!line || line.quoteId !== quoteId) return res.status(404).json({ error: 'Line not found' });
+
   await snapshotIfNeeded(quoteId, req.user!.userId);
 
-  await prisma.quoteLine.delete({ where: { id: Number(req.params.lineId) } });
+  await prisma.quoteLine.delete({ where: { id: lineId } });
   res.status(204).send();
 });
 
@@ -1882,14 +1964,14 @@ async function overwriteTemplateFromLine(templateId: number, line: LineWithSegme
 
 quotesRouter.post('/:id/lines/:lineId/save-as-template', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = saveAsTemplateSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const overwrite = req.body?.overwrite === true;
 
   const lineId = Number(req.params.lineId);
   const line = await prisma.quoteLine.findUnique({
     where: { id: lineId },
     include: {
-      quote: { select: { customerId: true } },
+      quote: { select: { customerId: true, createdById: true } },
       segments: {
         orderBy: { sortOrder: 'asc' },
         include: {
@@ -1900,6 +1982,8 @@ quotesRouter.post('/:id/lines/:lineId/save-as-template', requireRole(...MERCHAND
     },
   });
   if (!line || line.quoteId !== Number(req.params.id)) return res.status(404).json({ error: 'Line not found' });
+  const visErr = await visibilityError(line.quote, req.user!);
+  if (visErr) return res.status(visErr.status).json({ error: visErr.error });
 
   const existing = await prisma.quoteTemplate.findFirst({ where: { customerId: line.quote.customerId, name: parsed.data.name } });
   if (existing && !overwrite) {
@@ -1924,7 +2008,7 @@ const saveAsTemplateGroupSchema = z.object({ name: z.string().min(1) });
 
 quotesRouter.post('/:id/save-as-template-group', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
   const parsed = saveAsTemplateGroupSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const quote = await prisma.quote.findUnique({
     where: { id: Number(req.params.id) },
@@ -1943,6 +2027,8 @@ quotesRouter.post('/:id/save-as-template-group', requireRole(...MERCHANDISING_RO
     },
   });
   if (!quote) return res.status(404).json({ error: 'Not found' });
+  const visErr = await visibilityError(quote, req.user!);
+  if (visErr) return res.status(visErr.status).json({ error: visErr.error });
   if (quote.lines.length === 0) return res.status(400).json({ error: 'This quote has no sets to save yet' });
 
   const overwrite = req.body?.overwrite === true;
@@ -2005,13 +2091,13 @@ const overrideSchema = z.object({ rawMaterialId: z.number().int().positive(), ov
 quotesRouter.post('/:id/segments/:segmentId/material-override', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const segmentId = Number(req.params.segmentId);
   const parsed = overrideSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const segment = await prisma.quoteLineSegment.findUnique({
     where: { id: segmentId },
     include: { quoteLine: { include: { quote: true } } },
   });
-  if (!segment) return res.status(404).json({ error: 'Segment not found' });
+  if (!segment || segment.quoteLine.quoteId !== Number(req.params.id)) return res.status(404).json({ error: 'Segment not found' });
 
   const lockCheck = await assertNotLocked(segment.quoteLine.quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
@@ -2019,43 +2105,38 @@ quotesRouter.post('/:id/segments/:segmentId/material-override', requireRole('SUP
   const material = await prisma.rawMaterial.findUnique({ where: { id: parsed.data.rawMaterialId } });
   if (!material) return res.status(404).json({ error: 'Raw material not found' });
 
-  await snapshotIfNeeded(segment.quoteLine.quoteId, req.user!.userId);
-
   const existingOverride = await prisma.quoteLineSegmentMaterialOverride.findFirst({
     where: { segmentId, rawMaterialId: parsed.data.rawMaterialId },
   });
-  if (existingOverride) {
-    await prisma.quoteLineSegmentMaterialOverride.update({
-      where: { id: existingOverride.id },
-      data: { overridePricePerKg: parsed.data.overridePricePerKg, reason: parsed.data.reason, setById: req.user!.userId },
-    });
-  } else {
-    await prisma.quoteLineSegmentMaterialOverride.create({
-      data: {
-        segmentId,
-        rawMaterialId: parsed.data.rawMaterialId,
-        overridePricePerKg: parsed.data.overridePricePerKg,
-        reason: parsed.data.reason,
-        setById: req.user!.userId,
-      },
-    });
-  }
+  const values = { overridePricePerKg: parsed.data.overridePricePerKg, reason: parsed.data.reason ?? null, setById: req.user!.userId };
+  let createdId: number | null = null;
+
+  // Re-prices the whole Set - the override affects every item in this segment, and the
+  // combined set rate depends on every segment.
+  const quoteLineId = segment.quoteLine.id;
+  const priced = await changeAndReprice({
+    quoteId: segment.quoteLine.quoteId,
+    userId: req.user!.userId,
+    lineIds: [quoteLineId],
+    change: async () => {
+      if (existingOverride) await prisma.quoteLineSegmentMaterialOverride.update({ where: { id: existingOverride.id }, data: values });
+      else createdId = (await prisma.quoteLineSegmentMaterialOverride.create({ data: { segmentId, rawMaterialId: parsed.data.rawMaterialId, ...values } })).id;
+    },
+    undo: async () => {
+      if (existingOverride) {
+        const { overridePricePerKg, reason, setById } = existingOverride;
+        await prisma.quoteLineSegmentMaterialOverride.update({ where: { id: existingOverride.id }, data: { overridePricePerKg, reason, setById } });
+      } else if (createdId) await prisma.quoteLineSegmentMaterialOverride.delete({ where: { id: createdId } });
+    },
+  });
+  if (!priced.ok) return res.status(422).json({ error: priced.error });
+  const { warnings } = priced;
 
   await notifyRole(
     'PURCHASE',
     'Price override used on a quote',
     `Quote #${segment.quoteLine.quote.quoteNo}: supervisor overrode "${material.code}" to Rs.${parsed.data.overridePricePerKg}/kg for this quote only.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`,
   );
-
-  // Recompute the whole Set - the override affects every item in this segment, and the
-  // combined set rate depends on every segment.
-  const quoteLineId = segment.quoteLine.id;
-  let warnings: string[] | undefined;
-  try {
-    warnings = await recomputeLine(quoteLineId);
-  } catch (err: any) {
-    return res.status(422).json({ error: err.message });
-  }
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: quoteLineId }, include: lineFull });
 
@@ -2065,17 +2146,20 @@ quotesRouter.post('/:id/segments/:segmentId/material-override', requireRole('SUP
 // Supervisor: override the customer's margin/commission/WC-interest/LC-interest terms for
 // this quote only (never touches the Customer record). Passing null for a field clears that
 // override back to the customer's standard value. Every line in the quote is recosted.
+// Fractions (0.12 = 12%). 100% and above can't be priced: the price is cost / (1 - margin - commission).
+const marginFraction = z.number().gt(-1).lt(1);
+const costFraction = z.number().min(0).lt(1);
 const termsOverrideSchema = z.object({
-  marginPctOverride: z.number().nullable().optional(),
-  commissionPctOverride: z.number().nullable().optional(),
-  wcInterestPctOverride: z.number().nullable().optional(),
-  lcInterestPctOverride: z.number().nullable().optional(),
+  marginPctOverride: marginFraction.nullable().optional(),
+  commissionPctOverride: marginFraction.nullable().optional(),
+  wcInterestPctOverride: costFraction.nullable().optional(),
+  lcInterestPctOverride: costFraction.nullable().optional(),
 });
 
 quotesRouter.post('/:id/terms-override', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const quoteId = Number(req.params.id);
   const parsed = termsOverrideSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const quote = await prisma.quote.findUnique({ where: { id: quoteId }, include: { lines: true } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
@@ -2083,27 +2167,29 @@ quotesRouter.post('/:id/terms-override', requireRole('SUPERVISOR', 'ADMIN'), asy
   const lockCheck = await assertNotLocked(quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
-  await snapshotIfNeeded(quoteId, req.user!.userId);
-
-  await prisma.quote.update({ where: { id: quoteId }, data: parsed.data });
-
-  const warnings: string[] = [];
-  try {
-    for (const line of quote.lines) {
-      const lineWarnings = await recomputeLine(line.id);
-      if (lineWarnings) warnings.push(...lineWarnings);
-    }
-  } catch (err: any) {
-    return res.status(422).json({ error: err.message });
-  }
+  const { marginPctOverride, commissionPctOverride, wcInterestPctOverride, lcInterestPctOverride } = quote;
+  const priced = await changeAndReprice({
+    quoteId,
+    userId: req.user!.userId,
+    lineIds: quote.lines.map((l) => l.id),
+    change: () => prisma.quote.update({ where: { id: quoteId }, data: parsed.data, select: { id: true } }),
+    undo: () => prisma.quote.update({ where: { id: quoteId }, data: { marginPctOverride, commissionPctOverride, wcInterestPctOverride, lcInterestPctOverride }, select: { id: true } }),
+  });
+  if (!priced.ok) return res.status(422).json({ error: priced.error });
+  const { warnings } = priced;
 
   const updated = await prisma.quote.findUniqueOrThrow({
     where: { id: quoteId },
-    include: { customer: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } }, lines: { include: lineFull } },
+    select: { ...quoteColumns, customer: true, createdBy: { select: { name: true } }, approvedBy: { select: { name: true } }, lines: { include: lineFull } },
   });
 
   res.json({ ...updated, lines: sanitizeLinesForRole(updated.lines, req.user!.role), warnings });
 });
+
+function setLineMargin(quoteId: number, line: { id: number; marginPctOverride: number | null }, marginPctOverride: number | null, userId: number) {
+  const put = (value: number | null) => prisma.quoteLine.update({ where: { id: line.id }, data: { marginPctOverride: value } });
+  return changeAndReprice({ quoteId, userId, lineIds: [line.id], change: () => put(marginPctOverride), undo: () => put(line.marginPctOverride) });
+}
 
 // Supervisor: set this Set's own margin override so its combined price exactly hits the
 // merchandiser's target price - only this Set's price moves, nothing else in the quote.
@@ -2127,8 +2213,6 @@ quotesRouter.post('/:id/lines/:lineId/match-target-price', requireRole('SUPERVIS
   const lockCheck = await assertNotLocked(quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
-  await snapshotIfNeeded(quoteId, req.user!.userId);
-
   const setRollup: { ratePerSet: Record<string, number> } | null = line.costBreakupJson ? JSON.parse(line.costBreakupJson) : null;
   const currentTotal = setRollup?.ratePerSet?.[quote.currency];
   if (currentTotal == null) return res.status(422).json({ error: 'This set has not been priced yet' });
@@ -2139,13 +2223,9 @@ quotesRouter.post('/:id/lines/:lineId/match-target-price', requireRole('SUPERVIS
   const c = currentTotal * (1 - (currentMargin + commission));
   const requiredMargin = 1 - commission - c / line.targetPrice;
 
-  await prisma.quoteLine.update({ where: { id: lineId }, data: { marginPctOverride: requiredMargin } });
-  let warnings: string[] | undefined;
-  try {
-    warnings = await recomputeLine(lineId);
-  } catch (err: any) {
-    return res.status(422).json({ error: err.message });
-  }
+  const priced = await setLineMargin(quoteId, line, requiredMargin, req.user!.userId);
+  if (!priced.ok) return res.status(422).json({ error: priced.error });
+  const { warnings } = priced;
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: lineId }, include: lineFull });
   res.json({ line: sanitizeLineForRole(updatedLine, req.user!.role), marginPctOverride: requiredMargin, warnings });
@@ -2153,13 +2233,13 @@ quotesRouter.post('/:id/lines/:lineId/match-target-price', requireRole('SUPERVIS
 
 // Supervisor: set this Set's margin directly, without needing a target price first - the
 // straightforward "just tell me the margin" counterpart to match-target-price above.
-const marginOverrideSchema = z.object({ marginPctOverride: z.number() });
+const marginOverrideSchema = z.object({ marginPctOverride: marginFraction });
 
 quotesRouter.post('/:id/lines/:lineId/margin-override', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
   const quoteId = Number(req.params.id);
   const lineId = Number(req.params.lineId);
   const parsed = marginOverrideSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
   const line = await prisma.quoteLine.findUnique({ where: { id: lineId } });
   if (!line || line.quoteId !== quoteId) return res.status(404).json({ error: 'Line not found' });
@@ -2167,15 +2247,9 @@ quotesRouter.post('/:id/lines/:lineId/margin-override', requireRole('SUPERVISOR'
   const lockCheck = await assertNotLocked(quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
-  await snapshotIfNeeded(quoteId, req.user!.userId);
-
-  await prisma.quoteLine.update({ where: { id: lineId }, data: { marginPctOverride: parsed.data.marginPctOverride } });
-  let warnings: string[] | undefined;
-  try {
-    warnings = await recomputeLine(lineId);
-  } catch (err: any) {
-    return res.status(422).json({ error: err.message });
-  }
+  const priced = await setLineMargin(quoteId, line, parsed.data.marginPctOverride, req.user!.userId);
+  if (!priced.ok) return res.status(422).json({ error: priced.error });
+  const { warnings } = priced;
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: lineId }, include: lineFull });
   res.json({ line: sanitizeLineForRole(updatedLine, req.user!.role), warnings });
@@ -2190,15 +2264,9 @@ quotesRouter.post('/:id/lines/:lineId/clear-margin-override', requireRole('SUPER
   const lockCheck = await assertNotLocked(quoteId, req.user!.role);
   if (!lockCheck.ok) return res.status(lockCheck.status).json({ error: lockCheck.error });
 
-  await snapshotIfNeeded(quoteId, req.user!.userId);
-
-  await prisma.quoteLine.update({ where: { id: lineId }, data: { marginPctOverride: null } });
-  let warnings: string[] | undefined;
-  try {
-    warnings = await recomputeLine(lineId);
-  } catch (err: any) {
-    return res.status(422).json({ error: err.message });
-  }
+  const priced = await setLineMargin(quoteId, line, null, req.user!.userId);
+  if (!priced.ok) return res.status(422).json({ error: priced.error });
+  const { warnings } = priced;
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: lineId }, include: lineFull });
   res.json({ line: sanitizeLineForRole(updatedLine, req.user!.role), warnings });
@@ -2217,7 +2285,7 @@ quotesRouter.post('/:id/submit', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
   const wasReturned = quote.status === 'RETURNED';
   const now = new Date();
   const [updated] = await prisma.$transaction([
-    prisma.quote.update({ where: { id: quoteId }, data: { status: 'PENDING_APPROVAL', submittedAt: now } }),
+    prisma.quote.update({ where: { id: quoteId }, data: { status: 'PENDING_APPROVAL', submittedAt: now }, select: quoteColumns }),
     // Close the open correction round(s): the merchandiser has answered them.
     prisma.quoteReturn.updateMany({ where: { quoteId, resubmittedAt: null }, data: { resubmittedAt: now } }),
   ]);
@@ -2259,7 +2327,7 @@ quotesRouter.post('/:id/return', requireRole('SENIOR_MERCHANDISER', 'SUPERVISOR'
   const actor = await prisma.user.findUnique({ where: { id: req.user!.userId }, select: { name: true } });
   const [, updated] = await prisma.$transaction([
     prisma.quoteReturn.create({ data: { quoteId, remarks, returnedById: req.user!.userId } }),
-    prisma.quote.update({ where: { id: quoteId }, data: { status: 'RETURNED' } }),
+    prisma.quote.update({ where: { id: quoteId }, data: { status: 'RETURNED' }, select: quoteColumns }),
   ]);
 
   const message = `Quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`;
@@ -2283,9 +2351,11 @@ quotesRouter.post('/:id/approve', requireRole('SUPERVISOR', 'ADMIN'), async (req
 
   const quoteNo = quote.quoteNo.startsWith('DRAFT-') ? `Q-${new Date().getFullYear()}-${quoteId.toString().padStart(4, '0')}` : quote.quoteNo;
 
+  const remarks = typeof req.body?.remarks === 'string' ? req.body.remarks : undefined;
   const updated = await prisma.quote.update({
     where: { id: quoteId },
-    data: { status: 'APPROVED', approvedById: req.user!.userId, approvedAt: new Date(), quoteNo, remarks: req.body?.remarks },
+    data: { status: 'APPROVED', approvedById: req.user!.userId, approvedAt: new Date(), quoteNo, remarks },
+    select: quoteColumns,
   });
   await notifyUser(quote.createdById, 'Quote approved', `Quote #${quoteNo} was approved.`);
   await notifyRole('FINANCE_MANAGER', 'Quote approved', `Quote #${quoteNo} was approved and is pending conversion to order / CVN.`);
@@ -2302,6 +2372,7 @@ quotesRouter.post('/:id/reject', requireRole('SUPERVISOR', 'ADMIN'), async (req,
   const updated = await prisma.quote.update({
     where: { id: quoteId },
     data: { status: 'REJECTED', approvedById: req.user!.userId, approvedAt: new Date(), remarks },
+    select: quoteColumns,
   });
   await notifyUser(quote.createdById, 'Quote rejected', `Quote #${quote.quoteNo} was rejected.${remarks ? ` Reason: ${remarks}` : ''}`);
   res.json(updated);
@@ -2311,8 +2382,10 @@ quotesRouter.post('/:id/mark-sent', requireRole(...MERCHANDISING_ROLES, 'SUPERVI
   const quoteId = Number(req.params.id);
   const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
   if (!quote) return res.status(404).json({ error: 'Not found' });
+  const isSupervisor = req.user!.role === 'SUPERVISOR' || req.user!.role === 'ADMIN';
+  if (quote.createdById !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
   if (quote.status !== 'APPROVED') return res.status(409).json({ error: 'Only approved quotes can be marked sent' });
-  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status: 'SENT', sentAt: new Date() } }));
+  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status: 'SENT', sentAt: new Date() }, select: quoteColumns }));
 });
 
 // Supervisor/Admin: final approval of the negotiated price - generates the irrevocable
@@ -2339,7 +2412,7 @@ quotesRouter.post('/:id/purchase-order', requireRole(...MERCHANDISING_ROLES, 'SU
   const updated = await prisma.quote.update({
     where: { id: quoteId },
     data: {
-      purchaseOrderFileName: req.file.originalname,
+      purchaseOrderFileName: uploadedFileName(req.file.originalname),
       purchaseOrderMimeType: req.file.mimetype,
       purchaseOrderData: req.file.buffer,
       purchaseOrderUploadedAt: new Date(),
@@ -2365,7 +2438,7 @@ quotesRouter.get('/:id/purchase-order', async (req, res) => {
   if (!quote.purchaseOrderData) return res.status(404).json({ error: 'No Purchase Order on file for this quote' });
 
   res.setHeader('Content-Type', quote.purchaseOrderMimeType || 'application/octet-stream');
-  res.setHeader('Content-Disposition', `attachment; filename="${quote.purchaseOrderFileName || 'purchase-order'}"`);
+  res.setHeader('Content-Disposition', attachmentHeader(quote.purchaseOrderFileName || 'purchase-order'));
   res.send(quote.purchaseOrderData);
 });
 
@@ -2389,6 +2462,7 @@ quotesRouter.post('/:id/lock', requireRole('SUPERVISOR', 'FINANCE_MANAGER', 'ADM
   const updated = await prisma.quote.update({
     where: { id: quoteId },
     data: { locked: true, lockedAt: new Date(), lockedById: req.user!.userId, finalReferenceNo },
+    select: quoteColumns,
   });
   await notifyUser(quote.createdById, 'Quote locked & finalized', `Quote #${quote.quoteNo} finalized. Reference #: ${finalReferenceNo}.`);
   res.json(updated);
@@ -2396,12 +2470,27 @@ quotesRouter.post('/:id/lock', requireRole('SUPERVISOR', 'FINANCE_MANAGER', 'ADM
 
 quotesRouter.get('/:id/revisions', async (req, res) => {
   const quoteId = Number(req.params.id);
+  const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: { createdById: true } });
+  if (!quote) return res.status(404).json({ error: 'Not found' });
+  const visErr = await visibilityError(quote, req.user!);
+  if (visErr) return res.status(visErr.status).json({ error: visErr.error });
+
   const revisions = await prisma.quoteRevision.findMany({
     where: { quoteId },
     orderBy: { revisionNo: 'asc' },
     include: { createdBy: { select: { name: true } } },
   });
-  res.json(revisions.map((r) => ({ ...r, snapshot: JSON.parse(r.snapshotJson) })));
+  res.json(
+    revisions.map(({ snapshotJson, ...r }) => {
+      const snapshot = JSON.parse(snapshotJson) as { quote: Record<string, unknown>; lines: Record<string, unknown>[] };
+      // Same rule as the live quote: the prices, not the margin and terms behind them.
+      if (!canSeeCosts(req.user!.role)) {
+        snapshot.quote = { currency: snapshot.quote.currency };
+        snapshot.lines = snapshot.lines.map((l) => ({ ...l, marginPctOverride: null }));
+      }
+      return { ...r, snapshot };
+    }),
+  );
 });
 
 const enquiryStatuses = ['CONVERTED_TO_ORDER', 'LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
@@ -2419,5 +2508,5 @@ quotesRouter.post('/:id/status', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
   if (quote.createdById !== req.user!.userId && !isSupervisor) return res.status(403).json({ error: 'Not your quote' });
   if (quote.status !== 'SENT') return res.status(409).json({ error: 'Only a quote that has been sent to the customer can get an outcome' });
 
-  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status } }));
+  res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status }, select: quoteColumns }));
 });
