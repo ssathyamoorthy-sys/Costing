@@ -3,6 +3,7 @@ import { Modal } from './Modal';
 import { Alert } from './Alert';
 import { aiExtractQuote, ApiError } from '../api';
 import type { ExtractionResult } from '../types';
+import { Field } from './Field';
 
 export function AiExtractModal({
   quoteId,
@@ -45,7 +46,7 @@ export function AiExtractModal({
       {error && <Alert type="error">{error}</Alert>}
 
       <div className="form-grid">
-        <div className="field" style={{ gridColumn: '1 / -1' }}>
+        <Field style={{ gridColumn: '1 / -1' }}>
           <label>Screenshot or Excel/CSV file</label>
           <input
             type="file"
@@ -56,8 +57,8 @@ export function AiExtractModal({
               if (e.target.files?.[0]) setEmailText('');
             }}
           />
-        </div>
-        <div className="field" style={{ gridColumn: '1 / -1' }}>
+        </Field>
+        <Field style={{ gridColumn: '1 / -1' }}>
           <label>Or paste email / WhatsApp text</label>
           <textarea
             rows={5}
@@ -69,7 +70,7 @@ export function AiExtractModal({
             }}
             placeholder="Paste the customer's inquiry text here..."
           />
-        </div>
+        </Field>
       </div>
 
       <div className="modal-actions">

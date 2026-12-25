@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, ApiError, openBinary } from '../api';
+import { api, errorMessage, openBinary } from '../api';
 import type { GreigeApplyResult, GreigeRouteFigures, GreigeScenario, GreigeScenarioItem, GreigeScenarioSegment, QuoteLine } from '../types';
 import { Alert } from './Alert';
+import { Field } from './Field';
+import { money, num, pct } from '../lib/format';
+import { itemSize } from '../lib/itemSize';
 
 type AvailableItem = Extract<GreigeScenarioItem, { available: true }>;
 
-const inr = (v: number, dp = 2) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
-const inrWhole = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`;
-const pct = (v: number) => `${(v * 100).toFixed(2)}%`;
+const inr = (v: number, dp = 2) => money(v, 'INR', dp);
+const inrWhole = (v: number) => money(v, 'INR', 0);
 const signed = (v: number, f: (x: number) => string) => `${v > 0 ? '+' : v < 0 ? '-' : ''}${f(Math.abs(v))}`;
 
 // "Buy the greige instead of making it?" - what the quoted price earns if the fabric is bought at
@@ -48,11 +50,11 @@ export function GreigeScenarioPanel({
         .map(([segmentId, v]) => ({ segmentId: Number(segmentId), greigePricePerKg: Number(v) }))
         .filter((p) => Number.isFinite(p.greigePricePerKg) && p.greigePricePerKg > 0 && currentPrices[p.segmentId] !== '');
       for (const [segmentId, v] of Object.entries(currentPrices)) {
-        if (v !== '' && !(Number(v) > 0)) throw new Error(`Enter a price above 0 for segment ${segmentId}.`);
+        if (v !== '' && !(Number(v) > 0)) throw new Error(`Enter a price above 0 for ${data?.segments.find((x) => x.segmentId === Number(segmentId))?.productCode ?? 'the fabric'}.`);
       }
       setData(await api.post<GreigeScenario>(`/quotes/${quoteId}/lines/${line.id}/greige-scenario`, { prices: list }));
     } catch (e) {
-      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -71,7 +73,7 @@ export function GreigeScenarioPanel({
       const qs = comparedPrices.map((x) => `${x.segmentId}:${x.greigePricePerKg}`).join(',');
       await openBinary(`/quotes/${quoteId}/lines/${line.id}/greige-scenario.xlsx${qs ? `?prices=${qs}` : ''}`, `${quoteNo}-greige-comparison.xlsx`);
     } catch (e) {
-      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -89,14 +91,14 @@ export function GreigeScenarioPanel({
       const before = result.ratePerSetBefore[result.currency];
       const after = result.ratePerSetAfter[result.currency];
       setNotice(
-        `${confirm.kind === 'apply' ? `${seg.productCode} is now costed as bought ${seg.fabricLabel.toLowerCase()} at ${inr(seg.greigePricePerKg ?? 0)}/kg.` : `${seg.productCode} is costed as woven in-house again.`} Set price: ${result.currency} ${before?.toFixed(4)} → ${after?.toFixed(4)} per set.`,
+        `${confirm.kind === 'apply' ? `${seg.productCode} is now costed as bought ${seg.fabricLabel.toLowerCase()} at ${inr(seg.greigePricePerKg ?? 0)}/kg.` : `${seg.productCode} is costed as woven in-house again.`} The price per set went from ${money(before, result.currency, 4)} to ${money(after, result.currency, 4)}.`,
       );
       setConfirm(null);
       setPrices({});
       onChanged();
       await run({});
     } catch (e) {
-      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -108,7 +110,7 @@ export function GreigeScenarioPanel({
   const anyOutside = !!data?.anyOutsidePrice;
   const t = data?.totals;
 
-  if (!data) return <div className="panel" style={{ marginTop: 12 }}>{error ? <Alert type="error">{error}</Alert> : <p className="muted" style={{ margin: 0 }}>Loading...</p>}</div>;
+  if (!data) return <div className="set-detail">{error ? <Alert type="error">{error}</Alert> : <p className="muted" style={{ margin: 0 }}>Loading...</p>}</div>;
 
   const k = (v: number, item: AvailableItem) => (unit === 'piece' ? (v * item.pieceWeightGrams) / 1000 : v);
   const fmt = (v: number) => inr(v);
@@ -118,13 +120,13 @@ export function GreigeScenarioPanel({
     const o = item.outside;
     const line = (label: string, pick: (f: GreigeRouteFigures) => number, kind?: 'total' | 'pct' | 'sub') => ({ label, a: pick(i), b: o ? pick(o) : null, kind });
     const base = [
-      line(`Yarn (in-house)  /  ${fabricLabel} purchase`, (f) => f.lines.fabric),
+      line(`Yarn (in-house) or ${fabricLabel.toLowerCase()} (bought)`, (f) => f.lines.fabric),
       line('Weaving + sizing', (f) => f.lines.weaving),
       line('Velour / processing charges', (f) => f.lines.otherProcessing),
-      line('Transport - local', (f) => f.lines.transport),
+      line('Local transport', (f) => f.lines.transport),
       line('Stitching + packing + accessories', (f) => f.lines.stitchingPackingAccessories),
       line('W.C. interest', (f) => f.lines.wcInterest),
-      line('Freight - export', (f) => f.lines.freight),
+      line('Export freight', (f) => f.lines.freight),
       line('LC interest', (f) => f.lines.lcInterest),
       line('Total cost', (f) => f.cost, 'total'),
       line('Quoted selling price (unchanged)', (f) => f.price),
@@ -132,7 +134,7 @@ export function GreigeScenarioPanel({
     if (i.commission > 0) base.push(line('Commission', (f) => f.commission));
     base.push(line('Margin', (f) => f.margin, 'total'), line('Margin % of selling price', (f) => f.marginPct, 'pct'));
     if (i.incentive > 0) {
-      base.push(line('DBK + ROSCTL (on selling price)', (f) => f.incentive, 'sub'), line('Margin incl. DBK + ROSCTL', (f) => f.marginInclIncentive, 'total'), line('...as % of selling price', (f) => f.marginInclIncentivePct, 'pct'));
+      base.push(line('DBK + ROSCTL (on selling price)', (f) => f.incentive, 'sub'), line('Margin incl. DBK + ROSCTL', (f) => f.marginInclIncentive, 'total'), line('The same, as % of selling price', (f) => f.marginInclIncentivePct, 'pct'));
     }
     return base;
   };
@@ -141,12 +143,12 @@ export function GreigeScenarioPanel({
   const better = t ? t.outside.margin >= t.internal.margin : false;
 
   return (
-    <div className="panel" style={{ marginTop: 12, borderColor: '#bfe0f5', background: '#fbfdff' }}>
+    <div className="set-detail">
       <div className="toolbar" style={{ marginBottom: 8 }}>
         <div>
           <h4 style={{ margin: 0 }}>What if we buy the greige instead of making it?</h4>
           <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-            The quoted price stays exactly as it is. Enter the supplier's price for the fabric and see what margin this quote would then earn.
+            The quoted price stays as it is. Enter the supplier's price for the fabric to see what margin the quote would then earn.
             {canApply ? ' Nothing changes on the quote until you apply it.' : ' Nothing is saved.'}
           </div>
         </div>
@@ -200,7 +202,7 @@ export function GreigeScenarioPanel({
                   <ul style={{ margin: '4px 0 4px 18px', padding: 0 }}>
                     {avail.map((i) => (
                       <li key={i.itemId}>
-                        {i.itemTypeName} {i.widthCm}x{i.lengthCm}cm: {data.currency} {i.quotedRatePerPiece?.toFixed(4) ?? '-'} → <strong>{i.sameMarginRatePerPiece?.toFixed(4) ?? '-'}</strong> per piece
+                        {i.itemTypeName}, {itemSize(i)}: {money(i.quotedRatePerPiece, data.currency, 4)} to <strong>{money(i.sameMarginRatePerPiece, data.currency, 4)}</strong> a piece
                       </li>
                     ))}
                   </ul>
@@ -232,31 +234,31 @@ export function GreigeScenarioPanel({
             <strong>
               {better ? 'Buying is better' : 'Making it yourself is better'}
               {verdictSeg?.breakEvenGreigePricePerKg != null && verdictSeg.greigePricePerKg != null
-                ? ` - at ${inr(verdictSeg.greigePricePerKg)}/kg vs ${inr(verdictSeg.breakEvenGreigePricePerKg)}/kg to make it in-house.`
+                ? `: ${inr(verdictSeg.greigePricePerKg)}/kg to buy, ${inr(verdictSeg.breakEvenGreigePricePerKg)}/kg to make it in-house.`
                 : '.'}
             </strong>{' '}
-            Margin on the quoted price goes from {pct(t.internal.marginPct)} to {pct(t.outside.marginPct)} ({signed(t.outside.marginPct - t.internal.marginPct, (x) => `${(x * 100).toFixed(2)} pts`)}); over this order ({Math.round(t.orderKg).toLocaleString('en-IN')} kg) that is {inrWhole(t.internal.margin)} → {inrWhole(t.outside.margin)} ({signed(t.outside.margin - t.internal.margin, inrWhole)}).
+            Margin on the quoted price goes from {pct(t.internal.marginPct)} to {pct(t.outside.marginPct)} ({signed(t.outside.marginPct - t.internal.marginPct, (x) => `${(x * 100).toFixed(2)} pts`)}); over this order of {num(t.orderKg)} kg, from <span className="mono">{inrWhole(t.internal.margin)}</span> to <span className="mono">{inrWhole(t.outside.margin)}</span> ({signed(t.outside.margin - t.internal.margin, inrWhole)}).
           </div>
 
           <div className="highlight-stats" style={{ marginBottom: 12 }}>
             <div className="stat-tile">
-              <div className="stat-label">Margin - make in-house</div>
+              <div className="stat-label">Margin if made in-house</div>
               <div className="stat-value">{pct(t.internal.marginPct)}</div>
               <div className="muted" style={{ fontSize: 11 }}>{inrWhole(t.internal.margin)} on the order</div>
             </div>
             <div className="stat-tile" style={{ background: better ? 'var(--success-bg)' : 'var(--warning-bg)' }}>
-              <div className="stat-label">Margin - buy greige</div>
+              <div className="stat-label">Margin if greige is bought</div>
               <div className="stat-value">{pct(t.outside.marginPct)}</div>
               <div className="muted" style={{ fontSize: 11 }}>{inrWhole(t.outside.margin)} on the order</div>
             </div>
             {t.internal.incentive > 0 && (
               <>
                 <div className="stat-tile">
-                  <div className="stat-label">Incl. DBK + ROSCTL - in-house</div>
+                  <div className="stat-label">Incl. DBK + ROSCTL, made in-house</div>
                   <div className="stat-value">{pct(t.internal.marginInclIncentivePct)}</div>
                 </div>
                 <div className="stat-tile">
-                  <div className="stat-label">Incl. DBK + ROSCTL - buy</div>
+                  <div className="stat-label">Incl. DBK + ROSCTL, bought</div>
                   <div className="stat-value">{pct(t.outside.marginInclIncentivePct)}</div>
                 </div>
               </>
@@ -274,17 +276,17 @@ export function GreigeScenarioPanel({
                 <select value={`${picked.seg.segmentId}:${picked.item.itemId}`} onChange={(e) => setItemKey(e.target.value)} aria-label="Which size">
                   {items.map((x) => (
                     <option key={`${x.seg.segmentId}:${x.item.itemId}`} value={`${x.seg.segmentId}:${x.item.itemId}`}>
-                      {x.seg.productCode} - {x.item.itemTypeName} {x.item.widthCm}x{x.item.lengthCm}cm
+                      {x.seg.productCode}: {x.item.itemTypeName}, {itemSize(x.item)}
                     </option>
                   ))}
                 </select>
               )}
             </div>
-            <div className="tag-row">
-              <button className={`btn small ${unit === 'kg' ? 'primary' : ''}`} onClick={() => setUnit('kg')}>
+            <div className="segmented" role="group" aria-label="Show costs">
+              <button aria-pressed={unit === 'kg'} onClick={() => setUnit('kg')}>
                 Per kg
               </button>
-              <button className={`btn small ${unit === 'piece' ? 'primary' : ''}`} onClick={() => setUnit('piece')}>
+              <button aria-pressed={unit === 'piece'} onClick={() => setUnit('piece')}>
                 Per piece ({Math.round(picked.item.pieceWeightGrams)} g)
               </button>
             </div>
@@ -323,7 +325,7 @@ export function GreigeScenarioPanel({
           {picked.item.outside && picked.item.sameMarginPricePerKg != null && (
             <p className="muted" style={{ fontSize: 12, margin: '8px 0 0' }}>
               To keep the original {pct(picked.item.internal.marginPct)} margin you could quote {inr(unit === 'piece' ? k(picked.item.sameMarginPricePerKg, picked.item) : picked.item.sameMarginPricePerKg)} per {unit === 'piece' ? 'piece' : 'kg'}
-              {picked.item.sameMarginRatePerPiece != null ? ` (${data.currency} ${picked.item.sameMarginRatePerPiece.toFixed(4)} per piece, against ${picked.item.quotedRatePerPiece != null ? picked.item.quotedRatePerPiece.toFixed(4) : '-'} quoted)` : ''} instead of {inr(unit === 'piece' ? k(picked.item.internal.price, picked.item) : picked.item.internal.price)}.
+              {picked.item.sameMarginRatePerPiece != null ? ` (${money(picked.item.sameMarginRatePerPiece, data.currency, 4)} a piece, against ${money(picked.item.quotedRatePerPiece, data.currency, 4)} quoted)` : ''} instead of {inr(unit === 'piece' ? k(picked.item.internal.price, picked.item) : picked.item.internal.price)}.
             </p>
           )}
           {picked.item.termsChangedSincePriced && (
@@ -367,7 +369,7 @@ function SegmentInput({
   const unavailable = seg.items.filter((i) => !i.available) as Extract<GreigeScenarioItem, { available: false }>[];
   return (
     <div style={{ display: 'flex', gap: 14, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 10 }}>
-      <div className="field" style={{ minWidth: 260 }}>
+      <Field style={{ minWidth: 260 }}>
         <label>
           {seg.productCode}: {seg.fabricLabel.toLowerCase()} purchase price (₹ per kg of fabric)
         </label>
@@ -380,7 +382,7 @@ function SegmentInput({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && onRun()}
         />
-      </div>
+      </Field>
       <button className="btn primary" disabled={busy} onClick={onRun}>
         {busy ? 'Working...' : 'Compare'}
       </button>
@@ -389,7 +391,7 @@ function SegmentInput({
           className="btn"
           disabled={busy || Number(value) !== seg.greigePricePerKg}
           onClick={onApply}
-          title={Number(value) !== seg.greigePricePerKg ? 'Press Compare first - Apply uses the price that was compared' : 'Cost this set as bought fabric at the compared price'}
+          title={Number(value) !== seg.greigePricePerKg ? 'Press Compare first: Apply uses the price that was compared' : 'Cost this set as bought fabric at the compared price'}
         >
           Apply at {inr(seg.greigePricePerKg)}/kg
         </button>
@@ -407,7 +409,7 @@ function SegmentInput({
       )}
       {seg.appliedGreigePricePerKg != null && (
         <div style={{ flexBasis: '100%', fontSize: 13 }}>
-          <span className="tag" style={{ background: 'var(--warning-bg)' }}>Currently costed as bought {seg.fabricLabel.toLowerCase()} at {inr(seg.appliedGreigePricePerKg)}/kg</span>{' '}
+          <span className="tag warn">Currently costed as bought {seg.fabricLabel.toLowerCase()} at {inr(seg.appliedGreigePricePerKg)}/kg</span>{' '}
           <span className="muted">The in-house column below is what weaving it here would cost today, at the price now quoted.</span>
         </div>
       )}

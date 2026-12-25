@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type { ItemType, SizingMethod } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { money } from '../lib/format';
+import { Field } from '../components/Field';
+import { NumberInput } from '../components/NumberInput';
 
 const empty: { name: string; stitchingCostPerKg: number; packingCostPerKg: number; sizingMethod: SizingMethod; stitchingCostPerPiece: number } = {
   name: '',
@@ -23,9 +27,10 @@ export function ItemTypesPage() {
   const [editing, setEditing] = useState<ItemType | null>(null);
   const [form, setForm] = useState(empty);
   const [showForm, setShowForm] = useState(false);
+  const saving = useAction();
 
   function load() {
-    api.get<ItemType[]>('/item-types').then(setItems).catch((e) => setError(e.message));
+    api.get<ItemType[]>('/item-types').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
 
@@ -37,11 +42,13 @@ export function ItemTypesPage() {
   });
 
   function openNew() {
+    saving.setError(null);
     setEditing(null);
     setForm(empty);
     setShowForm(true);
   }
   function openEdit(it: ItemType) {
+    saving.setError(null);
     setEditing(it);
     setForm({
       name: it.name,
@@ -53,36 +60,35 @@ export function ItemTypesPage() {
     setShowForm(true);
   }
 
-  async function save() {
-    try {
+  function save() {
+    saving.run(async () => {
       if (editing) await api.put(`/item-types/${editing.id}`, form);
       else await api.post('/item-types', form);
       setShowForm(false);
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
   return (
     <div>
       <div className="toolbar">
-        <h2>Item Types - Stitching &amp; Packing Cost/Kg</h2>
+        <h2>Item types</h2>
         {canEdit && (
           <button className="btn primary" onClick={openNew}>
             + Add item type
           </button>
         )}
       </div>
+      <p className="muted">What each kind of article costs to stitch and pack.</p>
       {error && <Alert type="error">{error}</Alert>}
       <div className="panel">
         <table>
           <thead>
             <tr>
-              <SortableTh label="Item Type" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Item type" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Sizing" sortKey="sizingMethod" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Stitching Cost" sortKey="stitchingCost" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Packing Cost/Kg" sortKey="packingCostPerKg" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Stitching" sortKey="stitchingCost" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Packing" sortKey="packingCostPerKg" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               {canEdit && <th />}
             </tr>
           </thead>
@@ -90,11 +96,11 @@ export function ItemTypesPage() {
             {sorted.map((it) => (
               <tr key={it.id}>
                 <td>{it.name}</td>
-                <td>{it.sizingMethod === 'FABRIC_CONSUMPTION' ? 'Fabric consumption (garment)' : 'L x W (flat)'}</td>
+                <td>{it.sizingMethod === 'FABRIC_CONSUMPTION' ? 'Garment, by fabric consumption' : 'Flat, by length and width'}</td>
                 <td className="right mono">
-                  {it.sizingMethod === 'FABRIC_CONSUMPTION' ? `₹${it.stitchingCostPerPiece}/pc` : `₹${it.stitchingCostPerKg}/kg`}
+                  {it.sizingMethod === 'FABRIC_CONSUMPTION' ? `${money(it.stitchingCostPerPiece, 'INR')}/pc` : `${money(it.stitchingCostPerKg, 'INR')}/kg`}
                 </td>
-                <td className="right mono">₹{it.packingCostPerKg}</td>
+                <td className="right mono">{money(it.packingCostPerKg, 'INR')}/kg</td>
                 {canEdit && (
                   <td className="right">
                     <button className="btn small" onClick={() => openEdit(it)}>
@@ -104,49 +110,56 @@ export function ItemTypesPage() {
                 )}
               </tr>
             ))}
+            {items.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={5}>
+                  No item types yet. A quote needs at least one, such as Bath Towel.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
       {showForm && (
-        <Modal title={editing ? 'Edit item type' : 'New item type'} onClose={() => setShowForm(false)}>
+        <Modal title={editing ? 'Edit item type' : 'New item type'} onClose={() => setShowForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Name</label>
               <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Bath Towel" />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Sizing method</label>
               <select value={form.sizingMethod} onChange={(e) => setForm({ ...form, sizingMethod: e.target.value as 'DIMENSIONS' | 'FABRIC_CONSUMPTION' })}>
                 <option value="DIMENSIONS">L x W x GSM (flat items, e.g. towels)</option>
                 <option value="FABRIC_CONSUMPTION">Fabric consumption x GSM (garments, e.g. bathrobes)</option>
               </select>
-            </div>
+            </Field>
             {form.sizingMethod === 'FABRIC_CONSUMPTION' ? (
-              <div className="field">
+              <Field>
                 <label>Stitching cost / piece (₹)</label>
-                <input type="number" value={form.stitchingCostPerPiece} onChange={(e) => setForm({ ...form, stitchingCostPerPiece: Number(e.target.value) })} />
-              </div>
+                <NumberInput value={form.stitchingCostPerPiece} onChange={(n) => setForm({ ...form, stitchingCostPerPiece: n })} />
+              </Field>
             ) : (
-              <div className="field">
+              <Field>
                 <label>Stitching cost / kg (₹)</label>
-                <input type="number" value={form.stitchingCostPerKg} onChange={(e) => setForm({ ...form, stitchingCostPerKg: Number(e.target.value) })} />
-              </div>
+                <NumberInput value={form.stitchingCostPerKg} onChange={(n) => setForm({ ...form, stitchingCostPerKg: n })} />
+              </Field>
             )}
-            <div className="field">
+            <Field>
               <label>Packing cost / kg (₹)</label>
-              <input type="number" value={form.packingCostPerKg} onChange={(e) => setForm({ ...form, packingCostPerKg: Number(e.target.value) })} />
-            </div>
+              <NumberInput value={form.packingCostPerKg} onChange={(n) => setForm({ ...form, packingCostPerKg: n })} />
+            </Field>
           </div>
           <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
-            Packing cost stays per-kg either way, by design - packaging scales with the item's actual weight.
+            Packing is always per kg, because it follows the weight of the article.
           </p>
           <div className="modal-actions">
             <button className="btn" onClick={() => setShowForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={save}>
-              Save
+            <button className="btn primary" onClick={save} disabled={saving.busy}>
+              {saving.busy ? 'Saving...' : 'Save'}
             </button>
           </div>
         </Modal>

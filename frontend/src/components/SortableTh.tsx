@@ -17,11 +17,11 @@ export function SortableTh({
 }) {
   const active = activeKey === sortKey;
   return (
-    <th className={className} style={{ cursor: 'pointer', userSelect: 'none' }} onClick={() => onSort(sortKey)}>
-      {label}
-      <span className="muted" style={{ marginLeft: 4 }}>
-        {active ? (dir === 'asc' ? '▲' : '▼') : ''}
-      </span>
+    <th className={className} aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+      <button type="button" className="sort-btn" onClick={() => onSort(sortKey)}>
+        {label}
+        <span className={`sort-mark${active ? ` ${dir}` : ''}`} aria-hidden="true" />
+      </button>
     </th>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type {
   Product,
   ScenarioRule,
@@ -14,17 +14,17 @@ import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { money, num, pct, toPercentInput } from '../lib/format';
+import { Field } from '../components/Field';
 
 const SCOPE_LABELS: Record<ScenarioRuleScopeType, string> = {
   ALL: 'All products',
   COLOR_METHOD_YARN_DYED: 'Yarn dyed products',
   PRODUCT: 'Specific product',
 };
-const FIELD_LABELS: Record<ScenarioRuleConditionField, string> = { ORDER_QTY_KG: 'Order Qty (Kg)', GSM: 'GSM' };
-const ACTION_FIELD_LABELS: Record<ScenarioRuleActionField, string> = {
-  REJECTION_PCT: 'Rejection %',
-  WEAVING_SIZING_COST_PER_KG: 'Weaving cost/Kg',
-};
+const FIELD_LABELS: Record<ScenarioRuleConditionField, string> = { ORDER_QTY_KG: 'Order quantity (kg)', GSM: 'GSM' };
+const OPERATOR_WORDS: Record<ScenarioRuleConditionOperator, string> = { '<': 'is below', '<=': 'is at most', '>': 'is above', '>=': 'is at least', '==': 'is exactly' };
 
 // The action value is entered/edited in the unit that matches the chosen action field -
 // percentage points for Rejection %, a flat Rs./kg amount for Weaving cost/Kg - rather than
@@ -56,13 +56,11 @@ function emptyForm(): RuleForm {
   };
 }
 
-function describeRule(r: ScenarioRule): string {
-  const scope = r.scopeType === 'PRODUCT' ? `Product: ${r.scopeProduct?.code ?? `#${r.scopeProductId}`}` : SCOPE_LABELS[r.scopeType];
-  const action =
-    r.actionField === 'REJECTION_PCT'
-      ? `increase Rejection % by ${(r.actionValue * 100).toFixed(1)}%`
-      : `increase Weaving cost by Rs.${r.actionValue.toFixed(2)}/kg`;
-  return `IF ${scope}, ${FIELD_LABELS[r.conditionField]} ${r.conditionOperator} ${r.conditionValue} THEN ${action}`;
+type RuleText = Pick<ScenarioRule, 'scopeType' | 'scopeProductId' | 'conditionField' | 'conditionOperator' | 'conditionValue' | 'actionField' | 'actionValue'> & { scopeProduct?: { code: string } | null };
+function describeRule(r: RuleText): string {
+  const scope = r.scopeType === 'PRODUCT' ? `Product ${r.scopeProduct?.code ?? `#${r.scopeProductId}`}` : SCOPE_LABELS[r.scopeType];
+  const action = r.actionField === 'REJECTION_PCT' ? `rejection goes up by ${pct(r.actionValue, 1)}` : `weaving goes up by ${money(r.actionValue, 'INR')}/kg`;
+  return `${scope}: when ${FIELD_LABELS[r.conditionField]} ${OPERATOR_WORDS[r.conditionOperator]} ${num(r.conditionValue)}, ${action}.`;
 }
 
 export function ScenarioRulesPage() {
@@ -75,9 +73,10 @@ export function ScenarioRulesPage() {
   const [form, setForm] = useState<RuleForm>(emptyForm());
   const [showForm, setShowForm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ScenarioRule | null>(null);
+  const saving = useAction();
 
   function load() {
-    api.get<ScenarioRule[]>('/scenario-rules').then(setRules).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    api.get<ScenarioRule[]>('/scenario-rules').then(setRules).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
 
@@ -86,15 +85,17 @@ export function ScenarioRulesPage() {
     active: (r) => (r.active ? 1 : 0),
   });
   useEffect(() => {
-    api.get<Product[]>('/products').then(setProducts).catch(() => {});
+    api.get<Product[]>('/products').then(setProducts).catch((e) => setError(errorMessage(e)));
   }, []);
 
   function openNew() {
+    saving.setError(null);
     setEditing(null);
     setForm(emptyForm());
     setShowForm(true);
   }
   function openEdit(r: ScenarioRule) {
+    saving.setError(null);
     setEditing(r);
     setForm({
       name: r.name,
@@ -105,13 +106,12 @@ export function ScenarioRulesPage() {
       conditionOperator: r.conditionOperator,
       conditionValue: String(r.conditionValue),
       actionField: r.actionField,
-      actionValueInput: String(r.actionField === 'REJECTION_PCT' ? r.actionValue * 100 : r.actionValue),
+      actionValueInput: String(r.actionField === 'REJECTION_PCT' ? toPercentInput(r.actionValue) : r.actionValue),
     });
     setShowForm(true);
   }
 
-  async function save() {
-    setError(null);
+  function save() {
     const payload = {
       name: form.name.trim(),
       active: form.active,
@@ -123,15 +123,16 @@ export function ScenarioRulesPage() {
       actionField: form.actionField,
       actionValue: form.actionField === 'REJECTION_PCT' ? Number(form.actionValueInput) / 100 : Number(form.actionValueInput),
     };
-    try {
+    saving.run(async () => {
       if (editing) await api.put(`/scenario-rules/${editing.id}`, payload);
       else await api.post('/scenario-rules', payload);
       setShowForm(false);
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
+
+  // A blank box would otherwise be read as 0 and saved as a real rule.
+  const complete = form.name.trim() !== '' && form.conditionValue.trim() !== '' && form.actionValueInput.trim() !== '' && (form.scopeType !== 'PRODUCT' || form.scopeProductId !== '');
 
   function remove(r: ScenarioRule) {
     setConfirmDelete(r);
@@ -141,14 +142,14 @@ export function ScenarioRulesPage() {
       await api.del(`/scenario-rules/${r.id}`);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
   return (
     <div>
       <div className="toolbar">
-        <h2>Scenario Rules</h2>
+        <h2>Scenario rules</h2>
         {canEdit && (
           <button className="btn primary" onClick={openNew}>
             + Add rule
@@ -156,8 +157,7 @@ export function ScenarioRulesPage() {
         )}
       </div>
       <p className="muted">
-        Admin-configurable costing adjustments: IF a Set matches a scope and condition, THEN a cost input is increased automatically,
-        with a warning shown on the quote explaining why.
+        Costs that go up by themselves in certain cases, such as more rejection on a small order. The quote says so whenever a rule applies.
       </p>
       {error && <Alert type="error">{error}</Alert>}
       <div className="panel">
@@ -166,7 +166,7 @@ export function ScenarioRulesPage() {
             <tr>
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Rule</th>
-              <SortableTh label="Active" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Status" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               {canEdit && <th />}
             </tr>
           </thead>
@@ -176,7 +176,7 @@ export function ScenarioRulesPage() {
                 <td>{r.name}</td>
                 <td className="muted">{describeRule(r)}</td>
                 <td>
-                  <span className={`badge ${r.active ? 'approved' : 'rejected'}`}>{r.active ? 'Active' : 'Inactive'}</span>
+                  <span className={`badge ${r.active ? 'approved' : 'draft'}`}>{r.active ? 'On' : 'Off'}</span>
                 </td>
                 {canEdit && (
                   <td className="right">
@@ -184,7 +184,7 @@ export function ScenarioRulesPage() {
                       <button className="btn small" onClick={() => openEdit(r)}>
                         Edit
                       </button>
-                      <button className="btn small danger" onClick={() => remove(r)}>
+                      <button className="btn small danger-ghost" onClick={() => remove(r)}>
                         Delete
                       </button>
                     </div>
@@ -194,8 +194,8 @@ export function ScenarioRulesPage() {
             ))}
             {rules.length === 0 && (
               <tr>
-                <td colSpan={canEdit ? 4 : 3} className="muted">
-                  No scenario rules yet.
+                <td colSpan={canEdit ? 4 : 3} className="empty">
+                  No rules yet. Quotes use the figures in the product master as they are.
                 </td>
               </tr>
             )}
@@ -204,14 +204,14 @@ export function ScenarioRulesPage() {
       </div>
 
       {showForm && (
-        <Modal title={editing ? 'Edit scenario rule' : 'New scenario rule'} onClose={() => setShowForm(false)}>
+        <Modal title={editing ? 'Edit scenario rule' : 'New scenario rule'} onClose={() => setShowForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Name</label>
               <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Yarn-dyed MOQ shortfall" />
-            </div>
-            <div className="field">
-              <label>Scope</label>
+            </Field>
+            <Field>
+              <label>Applies to</label>
               <select
                 value={form.scopeType}
                 onChange={(e) => setForm({ ...form, scopeType: e.target.value as ScenarioRuleScopeType, scopeProductId: '' })}
@@ -220,68 +220,79 @@ export function ScenarioRulesPage() {
                 <option value="COLOR_METHOD_YARN_DYED">Yarn dyed products</option>
                 <option value="PRODUCT">Specific product</option>
               </select>
-            </div>
+            </Field>
             {form.scopeType === 'PRODUCT' && (
-              <div className="field">
+              <Field>
                 <label>Product</label>
                 <SearchableSelect<number>
                   value={form.scopeProductId}
                   onChange={(v) => setForm({ ...form, scopeProductId: v })}
                   options={products.map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                 />
-              </div>
+              </Field>
             )}
-            <div className="field">
-              <label>IF field</label>
+            <Field>
+              <label>When</label>
               <select value={form.conditionField} onChange={(e) => setForm({ ...form, conditionField: e.target.value as ScenarioRuleConditionField })}>
-                <option value="ORDER_QTY_KG">Order Qty (Kg)</option>
+                <option value="ORDER_QTY_KG">Order quantity (kg)</option>
                 <option value="GSM">GSM</option>
               </select>
-            </div>
-            <div className="field">
-              <label>Operator</label>
+            </Field>
+            <Field>
+              <label>Is</label>
               <select
                 value={form.conditionOperator}
                 onChange={(e) => setForm({ ...form, conditionOperator: e.target.value as ScenarioRuleConditionOperator })}
               >
-                <option value="<">&lt;</option>
-                <option value="<=">&lt;=</option>
-                <option value=">">&gt;</option>
-                <option value=">=">&gt;=</option>
-                <option value="==">=</option>
+                <option value="<">Below</option>
+                <option value="<=">At most</option>
+                <option value=">">Above</option>
+                <option value=">=">At least</option>
+                <option value="==">Exactly</option>
               </select>
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Value</label>
               <input type="number" value={form.conditionValue} onChange={(e) => setForm({ ...form, conditionValue: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>THEN increase</label>
+            </Field>
+            <Field>
+              <label>Increase</label>
               <select value={form.actionField} onChange={(e) => setForm({ ...form, actionField: e.target.value as ScenarioRuleActionField })}>
                 <option value="REJECTION_PCT">Rejection %</option>
-                <option value="WEAVING_SIZING_COST_PER_KG">Weaving cost/Kg</option>
+                <option value="WEAVING_SIZING_COST_PER_KG">Weaving cost per kg</option>
               </select>
-            </div>
-            <div className="field">
-              <label>By ({form.actionField === 'REJECTION_PCT' ? '%' : 'Rs./kg'})</label>
+            </Field>
+            <Field>
+              <label>By ({form.actionField === 'REJECTION_PCT' ? '%' : '₹ per kg'})</label>
               <input type="number" value={form.actionValueInput} onChange={(e) => setForm({ ...form, actionValueInput: e.target.value })} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>
                 <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} style={{ marginRight: 6 }} />
-                Active
+                Rule is on
               </label>
-            </div>
+            </Field>
           </div>
-          <p className="muted" style={{ fontSize: 12 }}>
-            {`IF ${form.scopeType === 'PRODUCT' ? 'Product: ' + (products.find((p) => p.id === form.scopeProductId)?.code ?? '...') : SCOPE_LABELS[form.scopeType]}, ${FIELD_LABELS[form.conditionField]} ${form.conditionOperator} ${form.conditionValue || '...'} THEN ${ACTION_FIELD_LABELS[form.actionField]} increased by ${form.actionValueInput || '...'}${form.actionField === 'REJECTION_PCT' ? '%' : ' Rs./kg'}`}
-          </p>
+          {complete && (
+            <p className="muted" style={{ marginBottom: 0 }}>
+              {describeRule({
+                scopeType: form.scopeType,
+                scopeProductId: form.scopeProductId || null,
+                scopeProduct: products.find((p) => p.id === form.scopeProductId),
+                conditionField: form.conditionField,
+                conditionOperator: form.conditionOperator,
+                conditionValue: Number(form.conditionValue),
+                actionField: form.actionField,
+                actionValue: form.actionField === 'REJECTION_PCT' ? Number(form.actionValueInput) / 100 : Number(form.actionValueInput),
+              })}
+            </p>
+          )}
           <div className="modal-actions">
             <button className="btn" onClick={() => setShowForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={save}>
-              Save
+            <button className="btn primary" onClick={save} disabled={saving.busy || !complete}>
+              {saving.busy ? 'Saving...' : 'Save'}
             </button>
           </div>
         </Modal>

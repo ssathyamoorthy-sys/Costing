@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api';
+import { api, errorMessage } from '../api';
 import { SOURCING_LABELS, type Product } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { ImportExportBar } from '../components/ImportExportBar';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { pct } from '../lib/format';
 
 export function ProductsPage() {
   const { user } = useAuth();
@@ -16,7 +17,7 @@ export function ProductsPage() {
   const [filterText, setFilterText] = useState('');
 
   function load() {
-    api.get<Product[]>('/products').then(setItems).catch((e) => setError(e.message));
+    api.get<Product[]>('/products').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
 
@@ -37,7 +38,7 @@ export function ProductsPage() {
   return (
     <div>
       <div className="toolbar">
-        <h2>Product / Quality Master</h2>
+        <h2>Products</h2>
         {canEdit && (
           <Link to="/products/new" className="btn primary">
             + Add product
@@ -51,10 +52,9 @@ export function ProductsPage() {
         importUrl="/products/import"
         canEdit={canEdit}
         onImported={load}
-      />
-      <div className="tag-row" style={{ marginBottom: 14 }}>
-        <input placeholder="Filter by code or name..." value={filterText} onChange={(e) => setFilterText(e.target.value)} style={{ minWidth: 260 }} />
-      </div>
+      >
+        <input type="search" placeholder="Code or name" aria-label="Search products" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
+      </ImportExportBar>
       <div className="panel">
         <table>
           <thead>
@@ -62,10 +62,10 @@ export function ProductsPage() {
               <SortableTh label="Code" sortKey="code" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Sourcing" sortKey="sourcingType" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Color method" sortKey="colorMethod" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <th>Recipe</th>
-              <SortableTh label="Weaving Wastage %" sortKey="weavingWastagePct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Rejection %" sortKey="rejectionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Dyeing" sortKey="colorMethod" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <th>Yarn recipe</th>
+              <SortableTh label="Weaving wastage" sortKey="weavingWastagePct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Rejection" sortKey="rejectionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               {canEdit && <th />}
             </tr>
           </thead>
@@ -81,17 +81,15 @@ export function ProductsPage() {
                   {p.sourcingType === 'TRADED_FINISHED' ? (
                     <span className="muted">-</span>
                   ) : (
-                    <span className={p.colorMethod === 'YARN_DYED' ? 'badge approved' : 'badge'}>
-                      {p.colorMethod === 'YARN_DYED' ? 'Yarn dyed' : 'Piece dyed'}
-                    </span>
+                    <>{p.colorMethod === 'YARN_DYED' ? 'Yarn dyed' : 'Piece dyed'}</>
                   )}
                 </td>
                 <td className="muted">
                   {p.yarnComponents.map((c) => `${c.slot} ${c.mixingPct}%`).join(', ')}
                 </td>
                 {/* Weaving doesn't happen for either traded type - the stored value is unused. */}
-                <td className="right mono">{p.sourcingType === 'MANUFACTURED' ? (p.weavingWastagePct * 100).toFixed(2) : '-'}</td>
-                <td className="right mono">{(p.rejectionPct * 100).toFixed(2)}</td>
+                <td className="right mono">{p.sourcingType === 'MANUFACTURED' ? pct(p.weavingWastagePct) : '-'}</td>
+                <td className="right mono">{pct(p.rejectionPct)}</td>
                 {canEdit && (
                   <td className="right">
                     <Link to={`/products/${p.id}`} className="btn small">
@@ -101,6 +99,13 @@ export function ProductsPage() {
                 )}
               </tr>
             ))}
+            {sorted.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={8}>
+                  {items.length === 0 ? 'No products yet.' : 'No product matches that search.'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

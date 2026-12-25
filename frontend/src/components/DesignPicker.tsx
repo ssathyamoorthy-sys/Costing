@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import { sizeLabel2, type Design } from '../types';
 import { Alert } from './Alert';
 import { DesignImage } from './DesignImage';
@@ -34,7 +34,7 @@ export function DesignPicker({
     api
       .get<Design[]>('/designs')
       .then((list) => setDesigns(list.filter((d) => d.status === 'PUBLISHED' && !excludeIds.includes(d.id))))
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+      .catch((e) => setError(errorMessage(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

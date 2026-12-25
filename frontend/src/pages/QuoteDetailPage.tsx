@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { api, ApiError, openBinary, uploadFile } from '../api';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { api, ApiError, openBinary, uploadFile, errorMessage } from '../api';
 import type {
   AiMatchRef,
   CostCheckResult,
@@ -31,8 +31,16 @@ import { DesignPicker } from '../components/DesignPicker';
 import { GreigeScenarioPanel } from '../components/GreigeScenarioPanel';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { StatusBadge } from '../components/StatusBadge';
+import { useAction } from '../hooks/useAction';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRecentItems } from '../hooks/useRecentItems';
 import { ALLOCATED_INCOTERMS, INCOTERM_LABELS, computeFreightAllocation } from '../lib/freightAllocation';
+import { Field } from '../components/Field';
+import { NumberInput } from '../components/NumberInput';
+import { count, date, dateTime, money, num, pct, toPercentInput } from '../lib/format';
+import { itemSize } from '../lib/itemSize';
+import { quoteValue, ratePerSet as storedRatePerSet, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
 
 // Shows a small "AI guessed X" hint only when the AI couldn't confidently match an existing
 // master-data record (matchedId is null) - once a real id is matched, the select is already
@@ -47,66 +55,29 @@ function aiHint(ref?: AiMatchRef | null): string | null {
 // red. Mirrors the exact checks formIsValid() makes, just surfaced next to the specific field.
 function FieldError({ show, message }: { show: boolean; message: string }) {
   if (!show) return null;
+  return <div className="field-error">{message}</div>;
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div style={{ color: 'var(--danger)', fontSize: 11, marginTop: 2 }}>
-      {message}
+    <div>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
     </div>
   );
-}
-
-const CURRENCY_SYMBOL: Record<string, string> = { INR: '₹', USD: '$', GBP: '£', EUR: '€' };
-
-function statusBadgeClass(status: string) {
-  switch (status) {
-    case 'DRAFT':
-      return 'draft';
-    case 'PENDING_APPROVAL':
-      return 'pending';
-    case 'RETURNED':
-      return 'returned';
-    case 'APPROVED':
-    case 'CONVERTED_TO_ORDER':
-      return 'approved';
-    case 'REJECTED':
-    case 'LOST_PRICE':
-    case 'LOST_MOQ':
-    case 'LOST_LEAD_TIME':
-      return 'rejected';
-    case 'SENT':
-      return 'sent';
-    default:
-      return 'draft';
-  }
-}
-
-function statusLabel(status: string) {
-  switch (status) {
-    case 'RETURNED':
-      return 'Returned for correction';
-    case 'CONVERTED_TO_ORDER':
-      return 'Converted to Order';
-    case 'LOST_PRICE':
-      return 'Lost - Price';
-    case 'LOST_MOQ':
-      return 'Lost - MOQ';
-    case 'LOST_LEAD_TIME':
-      return 'Lost - Lead Time';
-    default:
-      return status.replace(/_/g, ' ');
-  }
 }
 
 const breakupRows: { key: keyof CostingBreakup; label: string }[] = [
   { key: 'yarnCostPerKg', label: 'Yarn cost (BOM, waste-adjusted)' },
   { key: 'weavingSizingCostPerKg', label: 'Weaving + sizing cost' },
   { key: 'firstVelourChargesPerKg', label: 'First velour charges' },
-  { key: 'processingChargesPerKg', label: 'Processing charges (color)' },
+  { key: 'processingChargesPerKg', label: 'Processing charges (colour)' },
   { key: 'secondVelourChargesPerKg', label: 'Second velour charges' },
   { key: 'transportLocalPerKg', label: 'Local transport' },
   { key: 'stitchingPackingPerKg', label: 'Stitching + packing + accessories' },
-  { key: 'wcInterestPerKg', label: 'W.C. Interest (grossed up)' },
+  { key: 'wcInterestPerKg', label: 'W.C. interest (grossed up)' },
   { key: 'freightExportPerKg', label: 'Export freight' },
-  { key: 'lcInterestPerKg', label: 'LC Interest (grossed up)' },
+  { key: 'lcInterestPerKg', label: 'LC interest (grossed up)' },
   { key: 'subtotalBeforeMargin', label: 'Subtotal before margin/commission' },
   { key: 'marginPerKg', label: 'Margin' },
   { key: 'commissionPerKg', label: 'Commission (grossed up)' },
@@ -174,10 +145,57 @@ interface SetForm {
 function emptyItem(): FormItem {
   return { itemTypeId: '', lengthCm: '', widthCm: '', fabricConsumptionSqm: '', gsm: '', qtyPerSet: '1', hsnCodeId: '', packagingCharges: [] };
 }
-// Garment items (fabricConsumptionSqm set, lengthCm/widthCm left at the 0 sentinel) show
-// the fabric consumption instead of a meaningless "0x0cm".
-function sizeLabel(item: { lengthCm: number; widthCm: number; fabricConsumptionSqm?: number | null }) {
-  return item.fabricConsumptionSqm ? `${item.fabricConsumptionSqm} sqm fabric` : `${item.widthCm}x${item.lengthCm}cm`;
+
+/** What a saved segment looks like in the form's boxes. A garment is stored as 0 x 0: its length and width
+ * start empty, so changing it to a flat item asks for a real size instead of accepting 0. */
+function segmentToForm(seg: {
+  productId: number;
+  yarnComponents: { slot: string; rawMaterialId: number; mixingPct: number; dyeingCostPerKg?: number | null; dyeVariant?: string | null }[];
+  items: {
+    itemTypeId: number;
+    lengthCm: number;
+    widthCm: number;
+    fabricConsumptionSqm?: number | null;
+    gsm: number;
+    qtyPerSet: number;
+    hsnCodeId?: number | null;
+    packagingCharges: { description: string; ratePerPiece: number }[];
+  }[];
+}): FormSegment {
+  return {
+    productId: seg.productId,
+    yarnComponents: seg.yarnComponents.map((y) => ({
+      slot: y.slot,
+      rawMaterialId: y.rawMaterialId,
+      mixingPct: y.mixingPct,
+      dyeingCostPerKg: y.dyeingCostPerKg ?? 0,
+      dyeVariant: y.dyeVariant ?? '',
+    })),
+    items: seg.items.map((it) => ({
+      itemTypeId: it.itemTypeId,
+      lengthCm: it.lengthCm ? String(it.lengthCm) : '',
+      widthCm: it.widthCm ? String(it.widthCm) : '',
+      fabricConsumptionSqm: it.fabricConsumptionSqm ? String(it.fabricConsumptionSqm) : '',
+      gsm: String(it.gsm),
+      qtyPerSet: String(it.qtyPerSet),
+      hsnCodeId: it.hsnCodeId ?? '',
+      packagingCharges: it.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: String(p.ratePerPiece) })),
+    })),
+  };
+}
+const moreThanZero = (v: string) => Number(v) > 0;
+const wholeNumber = (v: string) => Number(v) > 0 && Number.isInteger(Number(v));
+
+function breakupOf(item: { costBreakupJson?: string | null }): CostingBreakup | null {
+  return item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
+}
+/** The margin a set was last priced at (every item in a set shares it). Null for roles that aren't sent costs. */
+function lineMarginPct(line: QuoteLine): number | null {
+  for (const seg of line.segments) for (const item of seg.items) {
+    const m = breakupOf(item)?.marginPct;
+    if (m != null) return m;
+  }
+  return null;
 }
 // The Pile slot carries the towel's loop/terry yarn - the single most commercially relevant
 // yarn code to a merchandiser at a glance, so it's surfaced outside the Supervisor-only
@@ -271,7 +289,11 @@ export function QuoteDetailPage() {
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
   const [hsnCodes, setHsnCodes] = useState<HsnCode[]>([]);
   const [colors, setColors] = useState<ProcessingCharge[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  // One change to the quote at a time: a second click while the first is on its way does nothing.
+  const act = useAction();
+  const { error, setError } = act;
+  // The set form has its own, so a refusal shows beside its Save button and not at the top of the page.
+  const saving = useAction();
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -284,15 +306,15 @@ export function QuoteDetailPage() {
   // time load() re-runs afterward (e.g. after an unrelated edit elsewhere on the page).
   const costDriftModalShownForRef = useRef<number | null>(null);
   const [acceptedComponents, setAcceptedComponents] = useState<Record<number, Set<string>>>({});
-  const [applyingRevisedCosts, setApplyingRevisedCosts] = useState(false);
   const [pricingHistory, setPricingHistory] = useState<CustomerPricingHistoryRow[]>([]);
-  const [duplicating, setDuplicating] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState<string | null>(null);
-  const [uploadingPO, setUploadingPO] = useState(false);
+  const [uploading, setUploading] = useState<'cost sheet' | 'purchase order' | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
   const [showForm, setShowForm] = useState(false);
+  // Goes up each time the form is opened, so opening it for another set starts a fresh comparison for
+  // "are there unsaved changes?" and brings the form into view.
+  const [formOpened, setFormOpened] = useState(0);
   const [editingLineId, setEditingLineId] = useState<number | null>(null);
   const [form, setForm] = useState<SetForm>(emptySetForm());
   const [mode, setMode] = useState<'single' | 'bundle'>('single');
@@ -311,7 +333,6 @@ export function QuoteDetailPage() {
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [templateGroups, setTemplateGroups] = useState<QuoteTemplateGroupSummary[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState('');
-  const [applyingGroup, setApplyingGroup] = useState(false);
 
   const [overrideForSegment, setOverrideForSegment] = useState<number | null>(null);
   const [overrideMaterialId, setOverrideMaterialId] = useState<number | ''>('');
@@ -345,11 +366,12 @@ export function QuoteDetailPage() {
   const [recentRawMaterials, pushRecentRawMaterial] = useRecentItems('rawMaterial');
   const [recentHsnCodes, pushRecentHsnCode] = useRecentItems('hsnCode');
 
-  function load() {
-    api
+  // Resolves once the quote itself is back, so a button stays busy until the page shows its result.
+  function load(): Promise<void> {
+    const loaded = api
       .get<Quote>(`/quotes/${id}`)
       .then(setQuote)
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(errorMessage(e)));
     api
       .get<QuoteRevision[]>(`/quotes/${id}/revisions`)
       .then(setRevisions)
@@ -382,18 +404,13 @@ export function QuoteDetailPage() {
         .then(setPricingHistory)
         .catch(() => {});
     }
+    return loaded;
   }
-  useEffect(load, [id]);
-  // Dismissing the banner is per-quote, for the current viewing session only - reset it when
-  // navigating to a different quote (QuoteDetailPage doesn't remount on an id route-param
-  // change, so without this a dismissal would wrongly carry over to the next quote viewed).
+  useDocumentTitle(quote ? `${shortQuoteNo(quote.quoteNo)}, ${quote.customer.name}` : null);
   useEffect(() => {
-    setCostDriftDismissed(false);
-    setCostDriftExpanded(false);
-    setCostDriftModalOpen(false);
-    setAcceptedComponents({});
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
-
   function toggleCostDriftComponent(segmentId: number, key: string, allKeysForSegment: string[]) {
     setAcceptedComponents((prev) => {
       const current = prev[segmentId] ?? new Set(allKeysForSegment);
@@ -404,29 +421,17 @@ export function QuoteDetailPage() {
     });
   }
 
-  async function applyRevisedCosts() {
-    if (!quote || !costDrift) return;
-    setApplyingRevisedCosts(true);
-    setError(null);
-    try {
-      const accepted = costDrift.lines
-        .flatMap((line) =>
-          line.segments.map((seg) => {
-            const checked = acceptedComponents[seg.segmentId] ?? new Set(seg.components.map((c) => c.key));
-            return { segmentId: seg.segmentId, keys: [...checked] };
-          }),
-        )
-        .filter((a) => a.keys.length > 0);
-      await api.post(`/quotes/${quote.id}/apply-revised-costs`, { accepted });
+  const acceptedCosts = (costDrift?.lines ?? [])
+    .flatMap((line) => line.segments.map((seg) => ({ segmentId: seg.segmentId, keys: [...(acceptedComponents[seg.segmentId] ?? new Set(seg.components.map((c) => c.key)))] })))
+    .filter((a) => a.keys.length > 0);
+  function applyRevisedCosts() {
+    act.run(async () => {
+      await api.post(`/quotes/${id}/apply-revised-costs`, { accepted: acceptedCosts });
       setCostDriftExpanded(false);
       setCostDriftModalOpen(false);
       setAcceptedComponents({});
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setApplyingRevisedCosts(false);
-    }
+      await load();
+    });
   }
 
   // Shared between the persistent inline banner's expanded state and the auto-popup modal
@@ -435,17 +440,15 @@ export function QuoteDetailPage() {
     if (!costDrift) return null;
     return costDrift.lines.map((line) => (
       <div key={line.lineId} style={{ marginBottom: 10 }}>
-        <strong>{line.color}</strong>: {symbol}
-        {line.oldRate.toFixed(2)} &rarr; {symbol}
-        {line.newRate.toFixed(2)} / set
+        <strong>{line.color}</strong>: {money(line.oldRate, currency, 4)} to {money(line.newRate, currency, 4)} per set
         {line.segments.map((seg) => {
           const allKeys = seg.components.map((c) => c.key);
           const checked = acceptedComponents[seg.segmentId] ?? new Set(allKeys);
           return (
-            <table key={seg.segmentId} style={{ marginTop: 4, marginBottom: 8, fontSize: 13 }}>
+            <table key={seg.segmentId} style={{ marginTop: 4, marginBottom: 8 }}>
               <thead>
                 <tr>
-                  <th></th>
+                  {canEditLines && <th style={{ width: 30 }} />}
                   <th>{seg.productCode}</th>
                   <th className="right">Old</th>
                   <th className="right">New</th>
@@ -454,21 +457,22 @@ export function QuoteDetailPage() {
               <tbody>
                 {seg.components.map((comp) => (
                   <tr key={comp.key}>
-                    <td>
-                      {canEditLines && (
+                    {canEditLines && (
+                      <td>
                         <input
                           type="checkbox"
+                          aria-label={`Use the new ${comp.label}`}
                           checked={checked.has(comp.key)}
                           onChange={() => toggleCostDriftComponent(seg.segmentId, comp.key, allKeys)}
                         />
-                      )}
-                    </td>
+                      </td>
+                    )}
                     <td>{comp.label}</td>
                     <td className="mono muted right">
-                      {comp.oldValue.toFixed(2)} {comp.unit}
+                      {num(comp.oldValue, 2)} {comp.unit}
                     </td>
                     <td className="mono right">
-                      {comp.newValue.toFixed(2)} {comp.unit}
+                      {num(comp.newValue, 2)} {comp.unit}
                     </td>
                   </tr>
                 ))}
@@ -489,17 +493,18 @@ export function QuoteDetailPage() {
   useEffect(() => {
     // Each master-data list the Set form needs - a silently-failed fetch used to just leave
     // its picker permanently empty with no explanation, which looked like a broken dropdown.
-    const onFail = (what: string) => (e: unknown) => setError(`Failed to load ${what}: ${e instanceof ApiError ? e.message : String(e)}`);
+    const onFail = (what: string) => (e: unknown) => setError(`Could not load the ${what}: ${errorMessage(e)}`);
     api.get<Product[]>('/products').then(setProducts).catch(onFail('products'));
     api.get<ItemType[]>('/item-types').then(setItemTypes).catch(onFail('item types'));
     api.get<RawMaterial[]>('/raw-materials').then(setRawMaterials).catch(onFail('raw materials'));
-    api.get<ProcessingCharge[]>('/processing-charges').then(setColors).catch(onFail('colors'));
+    api.get<ProcessingCharge[]>('/processing-charges').then(setColors).catch(onFail('colours'));
     api.get<HsnCode[]>('/hsn-codes').then(setHsnCodes).catch(onFail('HSN codes'));
   }, []);
   useEffect(() => {
     if (!quote) return;
-    api.get<QuoteTemplateSummary[]>(`/quote-templates?customerId=${quote.customerId}`).then(setTemplates);
-    api.get<QuoteTemplateGroupSummary[]>(`/quote-template-groups?customerId=${quote.customerId}`).then(setTemplateGroups);
+    const onFail = (e: unknown) => setError(`Could not load this customer's templates: ${errorMessage(e)}`);
+    api.get<QuoteTemplateSummary[]>(`/quote-templates?customerId=${quote.customerId}`).then(setTemplates).catch(onFail);
+    api.get<QuoteTemplateGroupSummary[]>(`/quote-template-groups?customerId=${quote.customerId}`).then(setTemplateGroups).catch(onFail);
   }, [quote?.customerId]);
   // Arriving here right after "Create from file/email" on the quotes list - the extraction
   // result rides along as router state. Pre-fill the new-set form with it once, then replace
@@ -527,7 +532,7 @@ export function QuoteDetailPage() {
         startNewSet();
         applyDesignToSegment(0, d, prefill.sizeIndex);
       })
-      .catch((e) => setError(`Could not load the library design: ${e instanceof ApiError ? e.message : String(e)}`));
+      .catch((e) => setError(`Could not load the library design: ${errorMessage(e)}`));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state, products.length, quote?.id]);
 
@@ -536,12 +541,14 @@ export function QuoteDetailPage() {
   // `formDirty` is just whether `form` has since diverged from that snapshot. Warn on tab
   // close/refresh (beforeunload) - the single biggest risk of silently losing a long form's
   // worth of typing - and on the form's own Cancel button.
-  const formBaselineRef = useRef<string>('');
+  const [formBaseline, setFormBaseline] = useState('');
   useEffect(() => {
-    if (showForm) formBaselineRef.current = JSON.stringify(form);
+    if (!formOpened) return;
+    setFormBaseline(JSON.stringify(form));
+    document.getElementById('set-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showForm]);
-  const formDirty = showForm && JSON.stringify(form) !== formBaselineRef.current;
+  }, [formOpened]);
+  const formDirty = showForm && JSON.stringify(form) !== formBaseline;
   useEffect(() => {
     if (!formDirty) return;
     function handler(e: BeforeUnloadEvent) {
@@ -575,7 +582,7 @@ export function QuoteDetailPage() {
   // SENT - that's the whole point of a negotiation round - right up until the quote is locked.
   // The owner works on their own quote while it's a draft, or after a reviewer sent it back for
   // correction (RETURNED) - the quote is in the merchandiser's court in both cases.
-  const ownerCanEdit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && isMerchandiser;
+  const ownerCanEdit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && (isMerchandiser || isSupervisor);
   const canEditLines =
     !pricingLocked &&
     (ownerCanEdit ||
@@ -588,16 +595,40 @@ export function QuoteDetailPage() {
     quote.status === 'PENDING_APPROVAL' &&
     (isSupervisor || (user?.role === 'SENIOR_MERCHANDISER' && quote.createdBy?.managerId === user.id));
   const latestReturn = quote.returns?.[0];
-  const canMarkSent = quote.status === 'APPROVED';
+  const canMarkSent = quote.status === 'APPROVED' && ((isOwner && isMerchandiser) || isSupervisor);
+  const seesCosts = isSupervisor || isFinanceManager;
+  const canOverridePrices = isSupervisor && !pricingLocked;
   const canLock = (isSupervisor || isFinanceManager) && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
   const canRecordOutcome = quote.status === 'SENT' && (isOwner || isSupervisor);
   const hasWorkflowActions = canSubmit || canApproveOrReject || canSendBack || canMarkSent || canLock || canRecordOutcome;
   const canSaveAsTemplate = canEditLines && quote.lines.length > 0;
   const currency = quote.currency;
-  const symbol = CURRENCY_SYMBOL[currency] || '';
   const productSourcing = (productId: number | ''): SourcingType => products.find((p) => p.id === productId)?.sourcingType ?? 'MANUFACTURED';
 
+  /** Sends one change to this quote, then shows the quote as it now stands. */
+  function change(path: string, body?: unknown, after?: () => void) {
+    return act.run(async () => {
+      await api.post(`/quotes/${quote!.id}/${path}`, body);
+      after?.();
+      await load();
+    });
+  }
+  const download = (path: string, fileName: string) => {
+    openBinary(`/quotes/${quote.id}/${path}`, fileName).catch((e) => setError(errorMessage(e)));
+  };
+
   // --- Set builder form helpers ---
+
+  /** Opens the form on something else. If it already holds unsaved typing, asks before throwing it away. */
+  function replaceForm(open: () => void) {
+    if (!formDirty) return open();
+    setConfirmDialog({ title: 'Unsaved changes', message: 'The set you have open has changes that are not saved. Discard them?', confirmLabel: 'Discard', danger: true, onConfirm: open });
+  }
+  function showSetForm() {
+    saving.setError(null);
+    setShowForm(true);
+    setFormOpened((n) => n + 1);
+  }
 
   function resetTemplateOption() {
     setNewArticleFromSetNo(null);
@@ -614,7 +645,7 @@ export function QuoteDetailPage() {
     setSelectedTemplateId('');
     setAiHints(null);
     setAttemptedSubmit(false);
-    setShowForm(true);
+    showSetForm();
   }
 
   function startEditSet(line: QuoteLine) {
@@ -625,27 +656,14 @@ export function QuoteDetailPage() {
       articleRef: line.articleRef ?? '',
       qtySets: String(line.qtySets),
       targetPrice: line.targetPrice != null ? String(line.targetPrice) : '',
-      segments: line.segments.map((seg) => ({
-        productId: seg.productId,
-        yarnComponents: seg.yarnComponents.map((y) => ({ slot: y.slot, rawMaterialId: y.rawMaterialId, mixingPct: y.mixingPct, dyeingCostPerKg: y.dyeingCostPerKg ?? 0, dyeVariant: y.dyeVariant ?? '' })),
-        items: seg.items.map((it) => ({
-          itemTypeId: it.itemTypeId,
-          lengthCm: String(it.lengthCm),
-          widthCm: String(it.widthCm),
-          fabricConsumptionSqm: it.fabricConsumptionSqm ? String(it.fabricConsumptionSqm) : '',
-          gsm: String(it.gsm),
-          qtyPerSet: String(it.qtyPerSet),
-          hsnCodeId: it.hsnCodeId ?? '',
-          packagingCharges: it.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: String(p.ratePerPiece) })),
-        })),
-      })),
+      segments: line.segments.map(segmentToForm),
     });
     setMode(isSingleLine(line.segments) ? 'single' : 'bundle');
     setShowYarnEditorSingle(false);
     setSelectedTemplateId('');
     setAiHints(null);
     setAttemptedSubmit(false);
-    setShowForm(true);
+    showSetForm();
   }
 
   // Fills one segment from a product-library design: the costing product it is linked to (and so
@@ -682,13 +700,13 @@ export function QuoteDetailPage() {
     }));
     if (product) setSegmentProduct(segIdx, product.id);
     setImportMessage(
-      `Filled in from library design ${design.code} - ${design.name}${size ? ` (${sizeLabel2(size).replace(' / ', ', ')})` : ''}.` +
-        (product ? '' : ' It is not linked to a costing product, so pick the Product yourself.') +
+      `Filled in from library design ${design.code}, ${design.name}${size ? ` (${sizeLabel2(size).replace(' / ', ', ')})` : ''}.` +
+        (product ? '' : ' It is not linked to a costing product, so choose the product yourself.') +
         (garmentSize ? ' Now enter the fabric consumption, colour, quantity and target price.' : ' Now enter the colour, quantity and target price.'),
     );
   }
 
-  // Starts a brand-new set (its own Article Ref#, target price, quantity and "Save as template")
+  // Starts a brand-new set (its own article ref., target price, quantity and "Save as template")
   // from an existing one: same product(s), same yarn mix, same sized items - only the things that
   // identify a different article are left blank. Unlike "+ Add another size" / "Duplicate (same
   // yarn mix)" below, which add a size or segment to the SAME set (one article, one target price),
@@ -704,7 +722,6 @@ export function QuoteDetailPage() {
       segments: f.segments.map((seg) => ({ ...seg, yarnLocked: true })),
     }));
     setSelectedTemplateId('');
-    window.setTimeout(() => document.getElementById('set-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   }
 
   // Builds a SetForm from an AI extraction result, the same way loadTemplate() builds one from
@@ -712,6 +729,8 @@ export function QuoteDetailPage() {
   // the field is left blank and its guess is surfaced via aiHints for the merchandiser to
   // resolve manually. Nothing here is saved - it only opens the normal, unmodified set form.
   function prefillFromAiExtraction(result: ExtractionResult) {
+    resetTemplateOption();
+    setAttemptedSubmit(false);
     setEditingLineId(null);
     const segments = result.segments.length
       ? result.segments.map((seg) => ({
@@ -747,7 +766,7 @@ export function QuoteDetailPage() {
     setShowYarnEditorSingle(true); // AI-filled yarn always needs a look, even in single mode
     setSelectedTemplateId('');
     setAiHints(result);
-    setShowForm(true);
+    showSetForm();
   }
 
   // Deliberately structural only (not qtyPerSet) - toSingleMode() below already knows how to
@@ -768,28 +787,18 @@ export function QuoteDetailPage() {
     setMode('single');
   }
 
-  async function loadTemplate(templateId: number) {
-    setSelectedTemplateId(String(templateId));
+  function loadTemplate(templateId: number) {
+    saving.run(() => fillFromTemplate(templateId));
+  }
+  async function fillFromTemplate(templateId: number) {
     const template = await api.get<QuoteTemplate>(`/quote-templates/${templateId}`);
+    setSelectedTemplateId(String(templateId));
     setForm({
       color: template.color,
       articleRef: template.articleRef ?? template.name,
       qtySets: String(template.qtySets),
       targetPrice: '',
-      segments: template.segments.map((seg) => ({
-        productId: seg.productId,
-        yarnComponents: seg.yarnComponents.map((y) => ({ slot: y.slot, rawMaterialId: y.rawMaterialId, mixingPct: y.mixingPct, dyeingCostPerKg: y.dyeingCostPerKg ?? 0, dyeVariant: y.dyeVariant ?? '' })),
-        items: seg.items.map((it) => ({
-          itemTypeId: it.itemTypeId,
-          lengthCm: String(it.lengthCm),
-          widthCm: String(it.widthCm),
-          fabricConsumptionSqm: it.fabricConsumptionSqm ? String(it.fabricConsumptionSqm) : '',
-          gsm: String(it.gsm),
-          qtyPerSet: String(it.qtyPerSet),
-          hsnCodeId: '' as number | '',
-          packagingCharges: it.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: String(p.ratePerPiece) })),
-        })),
-      })),
+      segments: template.segments.map(segmentToForm),
     });
     setMode(isSingleLine(template.segments) ? 'single' : 'bundle');
     setShowYarnEditorSingle(false);
@@ -801,7 +810,7 @@ export function QuoteDetailPage() {
     const line = quote!.lines.find((l) => l.id === lineId);
     setPromptDialog({
       title: 'Save as template',
-      message: 'Name this template (e.g. "Greenline Standard Gift Set"):',
+      message: 'A name for it, such as "Standard gift set":',
       defaultValue: line?.articleRef ?? '',
       onSubmit: (name) => {
         if (name.trim()) doSaveLineAsTemplate(lineId, name.trim());
@@ -813,24 +822,24 @@ export function QuoteDetailPage() {
       await api.post(`/quotes/${quote!.id}/lines/${lineId}/save-as-template`, { name, overwrite: overwrite || undefined });
       const list = await api.get<QuoteTemplateSummary[]>(`/quote-templates?customerId=${quote!.customerId}`);
       setTemplates(list);
-      setImportMessage(`Saved as template "${name}". It'll show up under "Load from template" next time you quote this customer.`);
+      setImportMessage(`Saved as template "${name}". Find it under "Start from a template" when you add a set for this customer.`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.body?.existingTemplateId) {
         setConfirmDialog({
-          message: `${e.body.error}. Overwrite it with this set's current recipe?`,
-          confirmLabel: 'Overwrite',
+          message: `${String(e.body.error).replace(/\.$/, '')}. Replace it with this set?`,
+          confirmLabel: 'Replace',
           onConfirm: () => doSaveLineAsTemplate(lineId, name, true),
         });
         return;
       }
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
   function saveQuoteAsTemplateGroup() {
     setPromptDialog({
       title: 'Save quote as template',
-      message: 'Name this whole-quote recipe (e.g. "Greenline Monthly Order"):',
+      message: 'A name for it, such as "Monthly order". Every set in this quote is saved under it:',
       onSubmit: (name) => {
         if (name.trim()) doSaveQuoteAsTemplateGroup(name.trim());
       },
@@ -841,65 +850,66 @@ export function QuoteDetailPage() {
       await api.post(`/quotes/${quote!.id}/save-as-template-group`, { name, overwrite: overwrite || undefined });
       const list = await api.get<QuoteTemplateGroupSummary[]>(`/quote-template-groups?customerId=${quote!.customerId}`);
       setTemplateGroups(list);
-      setImportMessage(`Saved as recipe "${name}" (${quote!.lines.length} set(s)). It'll show up under "Apply saved recipe" next time you quote this customer.`);
+      setImportMessage(`Saved "${name}" (${count(quote!.lines.length, 'set')}). Find it under "Add all sets from a saved quote" when you next quote this customer.`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.body?.existingGroupId) {
         setConfirmDialog({
-          message: `${e.body.error}. Overwrite it with this quote's current sets?`,
-          confirmLabel: 'Overwrite',
+          message: `${String(e.body.error).replace(/\.$/, '')}. Replace it with the sets in this quote?`,
+          confirmLabel: 'Replace',
           onConfirm: () => doSaveQuoteAsTemplateGroup(name, true),
         });
         return;
       }
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
   // Re-creates every Set from a saved whole-quote recipe in one go, reusing the same
   // per-line create endpoint used everywhere else - each Set is priced fresh off today's
   // rates, and the result is a normal editable QuoteLine (add/remove items works as usual).
-  async function applyTemplateGroup(groupId: number) {
+  function applyTemplateGroup(groupId: number) {
     setSelectedGroupId(String(groupId));
-    setApplyingGroup(true);
-    setError(null);
-    try {
+    act.run(async () => {
       const group = await api.get<QuoteTemplateGroup>(`/quote-template-groups/${groupId}`);
       const allWarnings: string[] = [];
-      for (const template of group.templates) {
-        const payload = {
-          color: template.color,
-          articleRef: template.articleRef ?? template.name,
-          qtySets: template.qtySets,
-          segments: template.segments.map((seg) => ({
-            productId: seg.productId,
-            yarnComponents: seg.yarnComponents.map((y) => ({ slot: y.slot, rawMaterialId: y.rawMaterialId, mixingPct: y.mixingPct, dyeingCostPerKg: y.dyeingCostPerKg ?? 0, dyeVariant: y.dyeVariant ?? undefined })),
-            items: seg.items.map((it) => ({
-              itemTypeId: it.itemTypeId,
-              lengthCm: it.lengthCm,
-              widthCm: it.widthCm,
-              fabricConsumptionSqm: it.fabricConsumptionSqm ?? undefined,
-              gsm: it.gsm,
-              qtyPerSet: it.qtyPerSet,
-              packagingCharges: it.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: p.ratePerPiece })),
+      let added = 0;
+      try {
+        for (const template of group.templates) {
+          const res = await api.post<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines`, {
+            color: template.color,
+            articleRef: template.articleRef ?? template.name,
+            qtySets: template.qtySets,
+            segments: template.segments.map((seg) => ({
+              productId: seg.productId,
+              yarnComponents: seg.yarnComponents.map((y) => ({ slot: y.slot, rawMaterialId: y.rawMaterialId, mixingPct: y.mixingPct, dyeingCostPerKg: y.dyeingCostPerKg ?? 0, dyeVariant: y.dyeVariant ?? undefined })),
+              items: seg.items.map((it) => ({
+                itemTypeId: it.itemTypeId,
+                lengthCm: it.lengthCm,
+                widthCm: it.widthCm,
+                fabricConsumptionSqm: it.fabricConsumptionSqm ?? undefined,
+                gsm: it.gsm,
+                qtyPerSet: it.qtyPerSet,
+                packagingCharges: it.packagingCharges.map((p) => ({ description: p.description, ratePerPiece: p.ratePerPiece })),
+              })),
             })),
-          })),
-        };
-        const res = await api.post<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines`, payload);
-        allWarnings.push(...res.warnings);
+          });
+          added += 1;
+          allWarnings.push(...res.warnings);
+        }
+      } catch (e) {
+        // Say how far it got: starting again would add the first ones a second time.
+        const at = group.templates[added];
+        throw new Error(`${added ? `Added ${added} of ${count(group.templates.length, 'set')}, then stopped` : 'Nothing was added. Stopped'} at "${at?.articleRef || at?.name || at?.color}": ${errorMessage(e)}`);
+      } finally {
+        setWarnings(allWarnings);
+        await load();
       }
-      setWarnings(allWarnings);
-      setSelectedGroupId('');
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    } finally {
-      setApplyingGroup(false);
-    }
+    }).finally(() => setSelectedGroupId(''));
   }
 
   function cancelForm() {
     if (formDirty) {
-      setConfirmDialog({ message: 'Discard your unsaved changes to this set?', confirmLabel: 'Discard', danger: true, onConfirm: doCancelForm });
+      setConfirmDialog({ title: 'Unsaved changes', message: 'Discard your changes to this set?', confirmLabel: 'Discard', danger: true, onConfirm: doCancelForm });
       return;
     }
     doCancelForm();
@@ -1058,41 +1068,47 @@ export function QuoteDetailPage() {
     updateItem(segIdx, itemIdx, { packagingCharges: item.packagingCharges.filter((_, ci) => ci !== chargeIdx) });
   }
 
+  const isGarmentItem = (it: FormItem) => itemTypes.find((t) => t.id === it.itemTypeId)?.sizingMethod === 'FABRIC_CONSUMPTION';
+
+  function yarnIsValid(seg: FormSegment) {
+    return seg.yarnComponents.length > 0 && seg.yarnComponents.every((y) => y.rawMaterialId && y.slot.trim() && Number(y.mixingPct) > 0);
+  }
   function formIsValid() {
-    if (!form.color || !form.qtySets) return false;
+    if (!form.color.trim() || !wholeNumber(form.qtySets)) return false;
+    if (form.targetPrice && !moreThanZero(form.targetPrice)) return false;
     if (alsoSaveTemplate && !templateName.trim()) return false;
-    for (const seg of form.segments) {
-      if (!seg.productId || seg.yarnComponents.length === 0) return false;
-      for (const y of seg.yarnComponents) {
-        if (!y.rawMaterialId) return false;
-      }
-      if (seg.items.length === 0) return false;
-      for (const it of seg.items) {
-        if (!it.itemTypeId || !it.gsm || !it.qtyPerSet) return false;
-        const isGarment = itemTypes.find((t) => t.id === it.itemTypeId)?.sizingMethod === 'FABRIC_CONSUMPTION';
-        if (isGarment ? !it.fabricConsumptionSqm : !it.lengthCm || !it.widthCm) return false;
-      }
-    }
-    return true;
+    return form.segments.every(
+      (seg) =>
+        seg.productId &&
+        yarnIsValid(seg) &&
+        seg.items.length > 0 &&
+        seg.items.every(
+          (it) =>
+            it.itemTypeId &&
+            moreThanZero(it.gsm) &&
+            wholeNumber(it.qtyPerSet) &&
+            (isGarmentItem(it) ? moreThanZero(it.fabricConsumptionSqm) : moreThanZero(it.lengthCm) && moreThanZero(it.widthCm)),
+        ),
+    );
   }
 
   function buildPayload() {
     return {
-      color: form.color,
+      color: form.color.trim(),
       articleRef: form.articleRef.trim() || undefined,
       qtySets: Number(form.qtySets),
       targetPrice: form.targetPrice ? Number(form.targetPrice) : undefined,
       segments: form.segments.map((seg) => ({
         productId: Number(seg.productId),
         yarnComponents: seg.yarnComponents.map((y) => ({
-          slot: y.slot,
+          slot: y.slot.trim(),
           rawMaterialId: Number(y.rawMaterialId),
           mixingPct: Number(y.mixingPct),
           dyeingCostPerKg: Number(y.dyeingCostPerKg) || 0,
           dyeVariant: y.dyeVariant.trim() || undefined,
         })),
         items: seg.items.map((it) => {
-          const isGarment = itemTypes.find((t) => t.id === it.itemTypeId)?.sizingMethod === 'FABRIC_CONSUMPTION';
+          const isGarment = isGarmentItem(it);
           return {
             itemTypeId: Number(it.itemTypeId),
             lengthCm: isGarment ? 0 : Number(it.lengthCm),
@@ -1110,184 +1126,114 @@ export function QuoteDetailPage() {
     };
   }
 
-  async function submitSet() {
-    setError(null);
-    try {
+  function submitSet() {
+    if (!formIsValid()) {
+      setAttemptedSubmit(true);
+      // Something missing in a recipe that is folded away would be marked where nobody can see it.
+      if (form.segments.some((seg) => seg.productId && !yarnIsValid(seg))) setShowYarnEditorSingle(true);
+      return;
+    }
+    saving.run(async () => {
       const payload = buildPayload();
       const res = editingLineId
         ? await api.put<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines/${editingLineId}`, payload)
         : await api.post<{ line: QuoteLine; warnings: string[] }>(`/quotes/${quote!.id}/lines`, payload);
-      setWarnings(res.warnings);
       const templateToSave = alsoSaveTemplate ? templateName.trim() : '';
-      setShowForm(false);
-      setEditingLineId(null);
+      setError(null);
+      setWarnings(res.warnings);
+      setImportMessage(null);
+      doCancelForm();
       setForm(emptySetForm());
-      setAiHints(null);
-      setAttemptedSubmit(false);
-      resetTemplateOption();
-      load();
+      await load();
       if (templateToSave) await doSaveLineAsTemplate(res.line.id, templateToSave);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
-  function removeLine(lineId: number) {
-    setConfirmDialog({ message: 'Remove this set?', confirmLabel: 'Remove', danger: true, onConfirm: () => doRemoveLine(lineId) });
+  function removeLine(lineId: number, setNo: number) {
+    setConfirmDialog({ title: `Remove set ${setNo}?`, message: 'It is taken off this quote. This cannot be undone.', confirmLabel: 'Remove', danger: true, onConfirm: () => doRemoveLine(lineId) });
   }
-  async function doRemoveLine(lineId: number) {
-    try {
+  function doRemoveLine(lineId: number) {
+    act.run(async () => {
       await api.del(`/quotes/${quote!.id}/lines/${lineId}`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+      if (editingLineId === lineId) doCancelForm();
+      await load();
+    });
   }
 
-  async function submitQuote() {
-    try {
-      await api.post(`/quotes/${quote!.id}/submit`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-  async function approveQuote() {
-    try {
-      await api.post(`/quotes/${quote!.id}/approve`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
   function sendBackQuote() {
     setPromptDialog({
       title: 'Send back for correction',
-      message: `Tell ${quote!.createdBy?.name ?? 'the merchandiser'} what to correct. They can then edit the quote and submit it again:`,
+      message: `Tell ${quote!.createdBy?.name ?? 'the merchandiser'} what to correct. They can then edit the quote and submit it again.`,
       multiline: true,
       required: true,
       submitLabel: 'Send back',
-      onSubmit: (remarks) => doSendBackQuote(remarks.trim()),
+      onSubmit: (remarks) => change('return', { remarks: remarks.trim() }),
     });
-  }
-  async function doSendBackQuote(remarks: string) {
-    try {
-      await api.post(`/quotes/${quote!.id}/return`, { remarks });
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
   }
   function rejectQuote() {
     setPromptDialog({
-      title: 'Reject quote',
-      message: 'Reason for rejecting this quote:',
+      title: 'Reject this quote',
+      message: 'This ends the quote. To have it corrected and submitted again, use "Send back for correction" instead. Reason:',
       multiline: true,
       submitLabel: 'Reject',
-      onSubmit: (remarks) => doRejectQuote(remarks.trim() || undefined),
+      onSubmit: (remarks) => change('reject', { remarks: remarks.trim() || undefined }),
     });
   }
-  async function doRejectQuote(remarks: string | undefined) {
-    try {
-      await api.post(`/quotes/${quote!.id}/reject`, { remarks });
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-  async function markSent() {
-    try {
-      await api.post(`/quotes/${quote!.id}/mark-sent`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-  async function setEnquiryStatus(status: 'CONVERTED_TO_ORDER' | 'LOST_PRICE' | 'LOST_MOQ' | 'LOST_LEAD_TIME') {
-    try {
-      await api.post(`/quotes/${quote!.id}/status`, { status });
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+  // The outcome can only be recorded once, so a slip of the mouse must not record it.
+  function recordOutcome(status: 'CONVERTED_TO_ORDER' | 'LOST_PRICE' | 'LOST_MOQ' | 'LOST_LEAD_TIME') {
+    const won = status === 'CONVERTED_TO_ORDER';
+    setConfirmDialog({
+      title: won ? 'Record this quote as an order?' : `Record this quote as "${statusLabel(status)}"?`,
+      message: won ? 'The outcome cannot be changed afterwards.' : 'That closes the quote. The outcome cannot be changed afterwards.',
+      confirmLabel: won ? 'Converted to order' : statusLabel(status),
+      danger: !won,
+      onConfirm: () => change('status', { status }),
+    });
   }
   function deleteQuote() {
     setConfirmDialog({
-      message: `Delete quote ${quote!.quoteNo}? This cannot be undone.`,
+      title: `Delete ${shortQuoteNo(quote!.quoteNo)}?`,
+      message: `The quote for ${quote!.customer.name} and everything in it is deleted for good. This cannot be undone.`,
       confirmLabel: 'Delete',
       danger: true,
       onConfirm: doDeleteQuote,
     });
   }
-  async function doDeleteQuote() {
-    try {
+  function doDeleteQuote() {
+    act.run(async () => {
       await api.del(`/quotes/${quote!.id}`);
       navigate('/quotes');
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
-  async function duplicateQuote() {
-    setDuplicating(true);
-    try {
+  function duplicateQuote() {
+    act.run(async () => {
       const copy = await api.post<Quote>(`/quotes/${quote!.id}/duplicate`);
       navigate(`/quotes/${copy.id}`);
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-      setDuplicating(false);
-    }
+    });
   }
 
   function lockQuote() {
     setConfirmDialog({
-      title: 'Lock & Finalize',
+      title: 'Lock and finalize this quote?',
       message: (
         <>
-          A permanent Cost Verification Number (CVN) will be generated, and pricing can never be changed again (only an Admin could still
-          touch it). <strong>This cannot be undone.</strong>
+          A permanent Cost Verification Number (CVN) is issued and the pricing is closed to merchandisers. <strong>This cannot be undone.</strong>
         </>
       ),
-      confirmLabel: 'Lock & Finalize',
+      confirmLabel: 'Lock & finalize',
       danger: true,
-      onConfirm: doLockQuote,
+      onConfirm: () => change('lock'),
     });
   }
-  async function doLockQuote() {
-    try {
-      await api.post(`/quotes/${quote!.id}/lock`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
 
-  async function matchTargetPrice(lineId: number) {
-    try {
-      await api.post(`/quotes/${quote!.id}/lines/${lineId}/match-target-price`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-
-  async function clearLineMarginOverride(lineId: number) {
-    try {
-      await api.post(`/quotes/${quote!.id}/lines/${lineId}/clear-margin-override`);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-
-  async function handleCostSheetUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  function handleCostSheetUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
-    setImporting(true);
     setImportMessage(null);
-    setError(null);
-    try {
+    setUploading('cost sheet');
+    act.run(async () => {
       const result = await uploadFile<{
         changed: boolean;
         materialsUpdated?: number;
@@ -1298,106 +1244,65 @@ export function QuoteDetailPage() {
 
       if (result.changed) {
         const parts: string[] = [];
-        if (result.materialsUpdated) parts.push(`${result.materialsUpdated} yarn price(s)`);
-        if (result.marginsUpdated) parts.push(`${result.marginsUpdated} set margin(s)`);
+        if (result.materialsUpdated) parts.push(count(result.materialsUpdated, 'yarn price'));
+        if (result.marginsUpdated) parts.push(count(result.marginsUpdated, 'set margin'));
         if (result.commercialTermsUpdated?.length) parts.push(`commercial terms (${result.commercialTermsUpdated.join(', ')})`);
         setImportMessage(`Updated from cost sheet: ${parts.join(', ') || 'quote recalculated'}.`);
       } else {
-        setImportMessage("Nothing changed - the file matched what's already on the quote.");
+        setImportMessage("Nothing changed: the file matches what is already on the quote.");
       }
       setWarnings(result.warnings || []);
-      load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setImporting(false);
-    }
+      await load();
+    }).finally(() => setUploading(null));
   }
 
-  async function handlePurchaseOrderUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  function handlePurchaseOrderUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
-    setUploadingPO(true);
-    setError(null);
-    try {
+    setUploading('purchase order');
+    act.run(async () => {
       await uploadFile(`/quotes/${quote!.id}/purchase-order`, file);
-      load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setUploadingPO(false);
-    }
+      await load();
+    }).finally(() => setUploading(null));
   }
 
-  async function applyLineMarginOverride(lineId: number) {
+  function applyLineMarginOverride(lineId: number) {
     if (marginInputPct === '') return;
-    try {
-      await api.post(`/quotes/${quote!.id}/lines/${lineId}/margin-override`, { marginPctOverride: Number(marginInputPct) / 100 });
-      setEditMarginForLine(null);
-      setMarginInputPct('');
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    change(`lines/${lineId}/margin-override`, { marginPctOverride: Number(marginInputPct) / 100 }, () => setEditMarginForLine(null));
   }
 
-  async function submitOverride(segmentId: number) {
-    if (!overrideMaterialId || !overridePrice) return;
-    try {
-      await api.post(`/quotes/${quote!.id}/segments/${segmentId}/material-override`, {
-        rawMaterialId: overrideMaterialId,
-        overridePricePerKg: Number(overridePrice),
-        reason: overrideReason || undefined,
-      });
-      setOverrideForSegment(null);
-      setOverrideMaterialId('');
-      setOverridePrice('');
-      setOverrideReason('');
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+  function submitOverride(segmentId: number) {
+    if (!overrideMaterialId || !moreThanZero(overridePrice)) return;
+    change(
+      `segments/${segmentId}/material-override`,
+      { rawMaterialId: overrideMaterialId, overridePricePerKg: Number(overridePrice), reason: overrideReason.trim() || undefined },
+      () => setOverrideForSegment(null),
+    );
   }
 
   function openTermsEditor() {
     setTermsForm({
-      marginPct: quote!.marginPctOverride != null ? String(quote!.marginPctOverride * 100) : '',
-      commissionPct: quote!.commissionPctOverride != null ? String(quote!.commissionPctOverride * 100) : '',
-      wcInterestPct: quote!.wcInterestPctOverride != null ? String(quote!.wcInterestPctOverride * 100) : '',
-      lcInterestPct: quote!.lcInterestPctOverride != null ? String(quote!.lcInterestPctOverride * 100) : '',
+      marginPct: quote!.marginPctOverride != null ? String(toPercentInput(quote!.marginPctOverride)) : '',
+      commissionPct: quote!.commissionPctOverride != null ? String(toPercentInput(quote!.commissionPctOverride)) : '',
+      wcInterestPct: quote!.wcInterestPctOverride != null ? String(toPercentInput(quote!.wcInterestPctOverride)) : '',
+      lcInterestPct: quote!.lcInterestPctOverride != null ? String(toPercentInput(quote!.lcInterestPctOverride)) : '',
     });
     setShowTermsEditor(true);
   }
 
-  async function saveTermsOverride() {
-    try {
-      await api.post(`/quotes/${quote!.id}/terms-override`, {
-        marginPctOverride: termsForm.marginPct === '' ? null : Number(termsForm.marginPct) / 100,
-        commissionPctOverride: termsForm.commissionPct === '' ? null : Number(termsForm.commissionPct) / 100,
-        wcInterestPctOverride: termsForm.wcInterestPct === '' ? null : Number(termsForm.wcInterestPct) / 100,
-        lcInterestPctOverride: termsForm.lcInterestPct === '' ? null : Number(termsForm.lcInterestPct) / 100,
-      });
-      setShowTermsEditor(false);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
-  }
-
-  async function clearTermsOverride() {
-    try {
-      await api.post(`/quotes/${quote!.id}/terms-override`, {
-        marginPctOverride: null,
-        commissionPctOverride: null,
-        wcInterestPctOverride: null,
-        lcInterestPctOverride: null,
-      });
-      setShowTermsEditor(false);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+  function saveTerms(terms: typeof termsForm) {
+    const fraction = (v: string) => (v === '' ? null : Number(v) / 100);
+    change(
+      'terms-override',
+      {
+        marginPctOverride: fraction(terms.marginPct),
+        commissionPctOverride: fraction(terms.commissionPct),
+        wcInterestPctOverride: fraction(terms.wcInterestPct),
+        lcInterestPctOverride: fraction(terms.lcInterestPct),
+      },
+      () => setShowTermsEditor(false),
+    );
   }
 
   function openEnquiryNoEditor() {
@@ -1405,14 +1310,12 @@ export function QuoteDetailPage() {
     setEditingEnquiryNo(true);
   }
 
-  async function saveEnquiryNo() {
-    try {
-      await api.put(`/quotes/${quote!.id}/details`, { customerEnquiryNo: enquiryNoInput || null });
+  function saveEnquiryNo() {
+    act.run(async () => {
+      await api.put(`/quotes/${quote!.id}/details`, { customerEnquiryNo: enquiryNoInput.trim() || null });
       setEditingEnquiryNo(false);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+      await load();
+    });
   }
 
   function openShippingEditor() {
@@ -1424,18 +1327,16 @@ export function QuoteDetailPage() {
     setEditingShipping(true);
   }
 
-  async function saveShipping() {
-    try {
+  function saveShipping() {
+    act.run(async () => {
       await api.put(`/quotes/${quote!.id}/details`, {
         incoterm: shippingForm.incoterm || null,
-        freightTerms: shippingForm.freightTerms || null,
+        freightTerms: shippingForm.freightTerms.trim() || null,
         containerCostTotal: shippingForm.containerCostTotal ? Number(shippingForm.containerCostTotal) : null,
       });
       setEditingShipping(false);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+      await load();
+    });
   }
 
   function segmentMixingTotal(seg: FormSegment) {
@@ -1464,29 +1365,14 @@ export function QuoteDetailPage() {
   function consolidatedMargin(): { totalRevenue: number; totalMargin: number; blendedPct: number } | null {
     let totalRevenue = 0;
     let totalMargin = 0;
-    let anyPriced = false;
     for (const line of quote!.lines) {
-      const rollup: { ratePerSet?: Record<string, number> } | null = line.costBreakupJson ? JSON.parse(line.costBreakupJson) : null;
-      const revenue = (rollup?.ratePerSet?.[currency] ?? 0) * line.qtySets;
-      let marginPct: number | null = null;
-      outer: for (const seg of line.segments) {
-        for (const item of seg.items) {
-          if (!item.costBreakupJson) continue;
-          const b: CostingBreakup = JSON.parse(item.costBreakupJson);
-          if (b.marginPct != null) {
-            marginPct = b.marginPct;
-            break outer;
-          }
-        }
-      }
-      if (marginPct != null && revenue > 0) {
-        anyPriced = true;
-        totalRevenue += revenue;
-        totalMargin += revenue * marginPct;
-      }
+      const revenue = (storedRatePerSet(line)?.[currency] ?? 0) * line.qtySets;
+      const marginPct = lineMarginPct(line);
+      if (marginPct == null || revenue <= 0) continue;
+      totalRevenue += revenue;
+      totalMargin += revenue * marginPct;
     }
-    if (!anyPriced) return null;
-    return { totalRevenue, totalMargin, blendedPct: totalRevenue > 0 ? totalMargin / totalRevenue : 0 };
+    return totalRevenue > 0 ? { totalRevenue, totalMargin, blendedPct: totalMargin / totalRevenue } : null;
   }
 
   const freight = computeFreightAllocation({
@@ -1496,174 +1382,1293 @@ export function QuoteDetailPage() {
     lines: quote.lines,
   });
 
+  const consolidated = seesCosts ? consolidatedMargin() : null;
+  const customerMargin = quote.marginPctOverride ?? quote.customer.marginPct;
+  const TERMS = [
+    { key: 'marginPct', label: 'Margin', override: quote.marginPctOverride, standard: quote.customer.marginPct },
+    { key: 'commissionPct', label: 'Commission', override: quote.commissionPctOverride, standard: quote.customer.commissionPct },
+    { key: 'wcInterestPct', label: 'W.C. interest', override: quote.wcInterestPctOverride, standard: quote.customer.wcInterestPct },
+    { key: 'lcInterestPct', label: 'LC interest', override: quote.lcInterestPctOverride, standard: quote.customer.lcInterestPct },
+  ] as const;
+  const termsOverridden = TERMS.some((t) => t.override != null);
+  const canEditDetails = ownerCanEdit || isSupervisor;
+  const canUploadPO = !quote.locked && ((isOwner && isMerchandiser) || isSupervisor);
+
+  // The dialog and the banner offer the same thing; only someone who can act on it is interrupted by the dialog.
+  const costChange = costDrift && `${money(costDrift.oldTotal, currency)} to ${money(costDrift.newTotal, currency)} (${costDrift.deltaPct >= 0 ? '+' : ''}${costDrift.deltaPct.toFixed(1)}%)`;
+  const applyCostsButton = (small: boolean) => (
+    <button className={`btn primary${small ? ' small' : ''}`} disabled={act.busy || acceptedCosts.length === 0} onClick={applyRevisedCosts}>
+      {act.busy ? 'Applying...' : 'Apply selected'}
+    </button>
+  );
+
+  function setCard(line: QuoteLine, lineIdx: number) {
+    const setNo = lineIdx + 1;
+    const ratePerSet = storedRatePerSet(line)?.[currency];
+    const isExpanded = expanded[line.id];
+    const isSingle = isSingleLine(line.segments);
+    const singleSeg = isSingle ? line.segments[0] : null;
+    const singleItem = isSingle ? line.segments[0].items[0] : null;
+    const allItems = line.segments.flatMap((seg) => seg.items.map((item) => ({ seg, item })));
+    const packaging = allItems.flatMap(({ item }) =>
+      item.packagingCharges.map((p) => `${isSingle ? '' : `${item.itemType?.name}: `}${p.description} (${money(p.ratePerPiece, 'INR')} a piece)`),
+    );
+    // Preview of the margin "Match target price" would set - see the endpoint's own
+    // comment in routes/quotes.ts for the derivation.
+    let requiredMarginPct: number | null = null;
+    if (seesCosts && ratePerSet != null && line.targetPrice) {
+      const commission = quote!.commissionPctOverride ?? quote!.customer.commissionPct;
+      const currentMargin = line.marginPctOverride ?? customerMargin;
+      requiredMarginPct = 1 - commission - (ratePerSet * (1 - (currentMargin + commission))) / line.targetPrice;
+    }
+    // item.qtyKg is "one set's worth" (pieceWeight x qtyPerSet / 1000) - multiplying by
+    // qtySets gives the total weight for the full order quantity.
+    const lineTotalKg = allItems.reduce((sum, { item }) => sum + (item.qtyKg ?? 0), 0) * line.qtySets;
+    // Container freight for one set's worth of pieces (one piece's allocation x how many
+    // pieces of it go into a set).
+    const freightPerSet = freight.applies ? allItems.reduce((sum, { item }) => sum + freight.perPiece(item.pieceWeightGrams) * item.qtyPerSet, 0) : 0;
+    const boughtAt = line.segments.find((sg) => sg.greigePricePerKg != null)?.greigePricePerKg;
+    const isBought = boughtAt != null || line.segments.some((sg) => sg.greigeBought);
+    const difference = ratePerSet != null && line.targetPrice ? ratePerSet - line.targetPrice : null;
+
+    return (
+      <section className="line-card" key={line.id} aria-label={`Set ${setNo}`}>
+        <div className="set-top">
+          <div className="set-what">
+            <h3>
+              <span className="set-no">Set {setNo}</span>
+              {isSingle ? [singleSeg!.product?.code, singleSeg!.product?.name].filter(Boolean).join(', ') : `Bundle of ${allItems.length} items`}
+              {isBought && (
+                <span className="tag warn" title="This set is costed as bought fabric, not woven in-house">
+                  Greige bought{seesCosts && boughtAt != null ? ` at ${money(boughtAt, 'INR')}/kg` : ''}
+                </span>
+              )}
+            </h3>
+            <dl className="facts">
+              {isSingle && (
+                <>
+                  <Fact label="Item">{singleItem!.itemType?.name}</Fact>
+                  <Fact label="Size">{itemSize(singleItem!)}</Fact>
+                  <Fact label="GSM">{singleItem!.gsm}</Fact>
+                </>
+              )}
+              <Fact label="Colour">{line.color}</Fact>
+              <Fact label="Quantity">{isSingle ? `${num(line.qtySets)} pcs` : count(line.qtySets, 'set')}</Fact>
+              <Fact label="Weight">{num(lineTotalKg, 2)} kg</Fact>
+              {line.articleRef && <Fact label="Article ref.">{line.articleRef}</Fact>}
+              {isSingle && pileYarnCode(singleSeg!) && <Fact label="Pile yarn">{pileYarnCode(singleSeg!)}</Fact>}
+              {packaging.length > 0 && <Fact label="Extra packaging">{packaging.join('; ')}</Fact>}
+            </dl>
+          </div>
+          <div className="set-price">
+            <div>
+              <span className="figure">{money(ratePerSet, currency, 4)}</span> per {isSingle ? 'piece' : 'set'}
+            </div>
+            {freight.applies && (
+              <div className="muted">
+                plus {money(freightPerSet, currency, 4)} freight ({INCOTERM_LABELS[quote!.incoterm as Incoterm]})
+              </div>
+            )}
+            <div>
+              <strong>{ratePerSet != null ? money((ratePerSet + freightPerSet) * line.qtySets, currency) : '-'}</strong> for {isSingle ? `${num(line.qtySets)} pcs` : count(line.qtySets, 'set')}
+            </div>
+          </div>
+        </div>
+
+        {!isSingle && (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Item</th>
+                  <th>Size</th>
+                  <th className="right">GSM</th>
+                  <th className="right">Pieces per set</th>
+                  <th className="right">Weight (kg)</th>
+                  <th className="right">Rate per piece</th>
+                  {freight.applies && <th className="right">Freight per piece</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {allItems.map(({ seg, item }) => (
+                  <tr key={item.id}>
+                    <td>
+                      {[seg.product?.code, seg.product?.name].filter(Boolean).join(', ')}
+                      {pileYarnCode(seg) && <span className="muted"> (pile yarn {pileYarnCode(seg)})</span>}
+                    </td>
+                    <td>{item.itemType?.name}</td>
+                    <td>{itemSize(item)}</td>
+                    <td className="right mono">{item.gsm}</td>
+                    <td className="right mono">{item.qtyPerSet}</td>
+                    <td className="right mono">{num(item.qtyKg != null ? item.qtyKg * line.qtySets : null, 2)}</td>
+                    <td className="right mono">{money(breakupOf(item)?.ratePerPiece?.[currency], currency, 4)}</td>
+                    {freight.applies && <td className="right mono">{money(freight.perPiece(item.pieceWeightGrams), currency, 4)}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {seesCosts && (
+          <div className="set-costing">
+            <dl className="facts">
+              <Fact label={line.marginPctOverride != null ? 'Margin (set for this set)' : 'Margin'}>
+                {editMarginForLine === line.id ? (
+                  <span className="tag-row">
+                    <input
+                      type="number"
+                      step="any"
+                      aria-label="Margin % for this set"
+                      autoFocus
+                      style={{ width: 100 }}
+                      value={marginInputPct}
+                      onChange={(e) => setMarginInputPct(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && applyLineMarginOverride(line.id)}
+                    />
+                    <button className="btn primary small" disabled={act.busy || marginInputPct === ''} onClick={() => applyLineMarginOverride(line.id)}>
+                      Apply
+                    </button>
+                    <button className="btn small" onClick={() => setEditMarginForLine(null)}>
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <span className="tag-row">
+                    <strong>{pct(lineMarginPct(line) ?? line.marginPctOverride ?? customerMargin)}</strong>
+                    {canOverridePrices && (
+                      <button
+                        className="btn small"
+                        onClick={() => {
+                          setEditMarginForLine(line.id);
+                          setMarginInputPct(String(toPercentInput(line.marginPctOverride ?? customerMargin)));
+                        }}
+                      >
+                        Change
+                      </button>
+                    )}
+                    {canOverridePrices && line.marginPctOverride != null && (
+                      <button className="btn small" disabled={act.busy} onClick={() => change(`lines/${line.id}/clear-margin-override`)}>
+                        Use the quote's margin
+                      </button>
+                    )}
+                  </span>
+                )}
+              </Fact>
+              {line.targetPrice != null && (
+                <>
+                  <Fact label="Target price">{money(line.targetPrice, currency, 4)}</Fact>
+                  <Fact label="Against target">
+                    {difference == null ? '-' : Math.abs(difference) < 0.00005 ? 'On target' : `${money(Math.abs(difference), currency, 4)} ${difference > 0 ? 'above' : 'below'}`}
+                  </Fact>
+                  <Fact label="Margin at target">
+                    <span className="tag-row">
+                      {pct(requiredMarginPct)}
+                      {canOverridePrices && (
+                        <button className="btn small" disabled={act.busy} onClick={() => change(`lines/${line.id}/match-target-price`)}>
+                          Match target price
+                        </button>
+                      )}
+                    </span>
+                  </Fact>
+                </>
+              )}
+            </dl>
+          </div>
+        )}
+
+        <div className="set-actions">
+          {seesCosts && (
+            <>
+              <button className="btn small" aria-expanded={!!isExpanded} onClick={() => setExpanded((e) => ({ ...e, [line.id]: !e[line.id] }))}>
+                {isExpanded ? 'Hide costing' : 'Show costing'}
+              </button>
+              <button
+                className="btn small"
+                aria-expanded={greigeOpenLineId === line.id}
+                onClick={() => setGreigeOpenLineId(greigeOpenLineId === line.id ? null : line.id)}
+                title="Compare making this in-house with buying the greige fabric outside, at the price you quoted"
+              >
+                Buy greige?
+              </button>
+            </>
+          )}
+          {canEditLines && (
+            <>
+              <button className="btn small" onClick={() => replaceForm(() => startEditSet(line))}>
+                Edit
+              </button>
+              <button
+                className="btn small"
+                onClick={() => replaceForm(() => startNewArticleFrom(line, lineIdx))}
+                title="Start another article with its own reference, target price and template, using this set's product, yarn mix and sizes"
+              >
+                New article (same yarn mix)
+              </button>
+              <button className="btn small" onClick={() => saveLineAsTemplate(line.id)} title="Keep this set for repeat orders from this customer">
+                Save as template
+              </button>
+              <button className="btn small danger-ghost" onClick={() => removeLine(line.id, setNo)}>
+                Remove
+              </button>
+            </>
+          )}
+        </div>
+
+        {greigeOpenLineId === line.id && seesCosts && (
+          <GreigeScenarioPanel quoteId={quote!.id} quoteNo={quote!.quoteNo} line={line} canApply={canOverridePrices} onClose={() => setGreigeOpenLineId(null)} onChanged={load} />
+        )}
+        {isExpanded && seesCosts && line.segments.map((seg) => segmentCosting(line, seg, !isSingle))}
+      </section>
+    );
+  }
+
+  // What the price of one segment is made of. Supervisor, Admin and Finance only: nobody else is sent these figures.
+  function segmentCosting(line: QuoteLine, seg: QuoteLine['segments'][number], named: boolean) {
+    const sourcing = segmentSourcing(seg);
+    const bought = !!sourcing && sourcing !== 'MANUFACTURED';
+    const costed = seg.items.map((item) => ({ item, b: breakupOf(item) })).filter((x): x is { item: typeof x.item; b: CostingBreakup } => !!x.b && 'yarnCostPerKg' in x.b);
+    const greige = seg.greigePricePerKg != null || seg.greigeBought;
+    const itemName = (item: (typeof seg.items)[number]) => `${item.itemType?.name ?? 'Item'}, ${itemSize(item)}`;
+    const overriding = overrideForSegment === seg.id ? seg.yarnComponents.find((c) => c.rawMaterialId === overrideMaterialId) : undefined;
+    return (
+      <div key={seg.id} className="set-detail">
+        {named && <h4>{[seg.product?.code, seg.product?.name].filter(Boolean).join(', ')}</h4>}
+        {costed.map(({ item, b }) => (
+          <div key={item.id} className="set-figures">
+            {costed.length > 1 && <div className="label">{itemName(item)}</div>}
+            <div className="highlight-stats">
+              {[
+                ['Rate per kg', money(b.ratePerKg?.[currency], currency)],
+                ['Margin', pct(b.marginPct ?? 0)],
+                ['Margin incl. DBK + ROSCTL/RODEP', pct(b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0)],
+                [bought ? 'Purchased material per kg' : 'Yarn cost per kg (BOM)', money(b.yarnCostPerKg, 'INR')],
+                ['Total loss', pct(b.bomMultiplier ? 1 - 1 / b.bomMultiplier : 0)],
+                ['Total profit per piece (incl. commission and DBK)', money(b.profitInclDbk?.[currency], currency, 4)],
+              ].map(([label, value]) => (
+                <div className="stat-tile" key={label}>
+                  <div className="stat-label">{label}</div>
+                  <div className="stat-value">{value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        <div className="cost-grid">
+          {costed.length > 0 && (
+            <div className="table-scroll">
+              <h4>Cost build-up</h4>
+              <table className="breakup-table">
+                <thead>
+                  <tr>
+                    <th>INR per kg</th>
+                    {costed.map(({ item }) => (
+                      <th className="right" key={item.id}>
+                        {costed.length > 1 ? itemName(item) : item.itemType?.name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {breakupRowsFor(sourcing).map((r) => (
+                    <tr key={r.key} className={r.key === 'subtotalBeforeMargin' || r.key === 'finalPricePerKgInr' ? 'sum' : undefined}>
+                      <td>{r.label}</td>
+                      {costed.map(({ item, b }) => (
+                        <td className="right mono" key={item.id}>
+                          {money(Number(b[r.key]), 'INR', 4)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                  {costed.some(({ b }) => b.hsnCode) && (
+                    <tr>
+                      <td>HSN code (DBK + ROSCTL/RODEP)</td>
+                      {costed.map(({ item, b }) => (
+                        <td className="right mono" key={item.id}>
+                          {b.hsnCode ? `${b.hsnCode} (${pct(b.totalIncentivePct ?? 0)})` : '-'}
+                        </td>
+                      ))}
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="table-scroll">
+            <h4>{bought ? 'Purchased material and the price used' : 'Yarn recipe and the prices used'}</h4>
+            <table>
+              <thead>
+                <tr>
+                  <th>Slot</th>
+                  <th>Material</th>
+                  <th className="right">{bought ? 'Share %' : 'Mixing %'}</th>
+                  <th className="right">Price per kg</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {greige ? (
+                  <tr>
+                    <td>Greige fabric</td>
+                    <td>Bought greige (the yarn recipe is kept, not used)</td>
+                    <td className="right mono">100</td>
+                    <td className="right mono">{money(seg.greigePricePerKg, 'INR')}</td>
+                    <td />
+                  </tr>
+                ) : (
+                  seg.yarnComponents.map((c) => {
+                    const ov = seg.materialOverrides?.find((o) => o.rawMaterialId === c.rawMaterialId);
+                    const masterRate = rawMaterials.find((m) => m.id === c.rawMaterialId)?.currentRate?.pricePerKg ?? null;
+                    return (
+                      <tr key={c.id}>
+                        <td>{c.slot}</td>
+                        <td>{c.rawMaterial?.code}</td>
+                        <td className="right mono">{c.mixingPct}</td>
+                        <td className="right mono">
+                          {money(ov?.overridePricePerKg ?? masterRate, 'INR')}
+                          {ov && (
+                            <div className="hint">
+                              set for this quote{ov.reason ? `: ${ov.reason}` : ''}
+                              {masterRate != null && ` (list price ${money(masterRate, 'INR')})`}
+                            </div>
+                          )}
+                        </td>
+                        <td className="right">
+                          {canOverridePrices && (
+                            <button
+                              className="btn small"
+                              onClick={() => {
+                                setOverrideForSegment(seg.id!);
+                                setOverrideMaterialId(c.rawMaterialId);
+                                setOverridePrice(String(ov?.overridePricePerKg ?? masterRate ?? ''));
+                                setOverrideReason(ov?.reason ?? '');
+                              }}
+                            >
+                              Override price
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+
+            {overrideForSegment === seg.id && canOverridePrices && (
+              <div className="inline-form">
+                <h4>Price of {overriding?.rawMaterial?.code ?? 'this material'} for set {quote!.lines.indexOf(line) + 1}</h4>
+                <div className="form-grid">
+                  <Field>
+                    <label>Price per kg (₹)</label>
+                    <input type="number" step="any" min={0} value={overridePrice} onChange={(e) => setOverridePrice(e.target.value)} />
+                  </Field>
+                  <Field>
+                    <label>Reason (sent to Purchase)</label>
+                    <input value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="Bulk deal for this order" />
+                  </Field>
+                </div>
+                <div className="modal-actions">
+                  <button className="btn" onClick={() => setOverrideForSegment(null)}>
+                    Cancel
+                  </button>
+                  <button className="btn primary" disabled={act.busy || !moreThanZero(overridePrice)} onClick={() => submitOverride(seg.id!)}>
+                    {act.busy ? 'Applying...' : 'Apply price'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function itemFields(seg: FormSegment, segIdx: number, item: FormItem, itemIdx: number) {
+    const hints = aiHints?.segments[segIdx]?.items[itemIdx];
+    const set = (patch: Partial<FormItem>) => updateItem(segIdx, itemIdx, patch);
+    return (
+      <div key={itemIdx} className={mode === 'bundle' ? 'item-box' : undefined}>
+        <div className="form-grid">
+          <Field>
+            <label>Item type</label>
+            <SearchableSelect<number> value={item.itemTypeId} onChange={(v) => set({ itemTypeId: v })} options={itemTypes.map((it) => ({ value: it.id, label: it.name }))} />
+            {aiHint(hints?.itemType) && <span className="hint warn">{aiHint(hints?.itemType)}</span>}
+            <FieldError show={attemptedSubmit && !item.itemTypeId} message="Choose an item type." />
+          </Field>
+          {isGarmentItem(item) ? (
+            <Field>
+              <label>Fabric consumption (sq.m a piece)</label>
+              <input type="number" step="any" min={0} value={item.fabricConsumptionSqm} onChange={(e) => set({ fabricConsumptionSqm: e.target.value })} />
+              <FieldError show={attemptedSubmit && !moreThanZero(item.fabricConsumptionSqm)} message="Enter the fabric used for one piece." />
+            </Field>
+          ) : (
+            <>
+              <Field>
+                <label>Width (cm)</label>
+                <input type="number" step="any" min={0} value={item.widthCm} onChange={(e) => set({ widthCm: e.target.value })} />
+                <FieldError show={attemptedSubmit && !moreThanZero(item.widthCm)} message="Enter a width above 0." />
+              </Field>
+              <Field>
+                <label>Length (cm)</label>
+                <input type="number" step="any" min={0} value={item.lengthCm} onChange={(e) => set({ lengthCm: e.target.value })} />
+                <FieldError show={attemptedSubmit && !moreThanZero(item.lengthCm)} message="Enter a length above 0." />
+              </Field>
+            </>
+          )}
+          <Field>
+            <label>GSM</label>
+            <input type="number" step="any" min={0} value={item.gsm} onChange={(e) => set({ gsm: e.target.value })} />
+            <FieldError show={attemptedSubmit && !moreThanZero(item.gsm)} message="Enter a GSM above 0." />
+          </Field>
+          {mode === 'bundle' && (
+            <Field>
+              <label>Pieces per set</label>
+              <input type="number" min={1} step={1} value={item.qtyPerSet} onChange={(e) => set({ qtyPerSet: e.target.value })} />
+              <FieldError show={attemptedSubmit && !wholeNumber(item.qtyPerSet)} message="Enter a whole number, 1 or more." />
+            </Field>
+          )}
+          <Field>
+            <label>HSN code (duty drawback)</label>
+            <SearchableSelect
+              value={item.hsnCodeId}
+              onChange={(v) => set({ hsnCodeId: v === '' ? '' : Number(v) })}
+              options={hsnCodes.map((h) => ({ value: h.id, label: h.hsCode, sublabel: h.description }))}
+              recentValues={recentHsnCodes}
+              placeholder="None"
+            />
+            {aiHint(hints?.hsnCode) && <span className="hint warn">{aiHint(hints?.hsnCode)}</span>}
+          </Field>
+        </div>
+
+        {/* Bought packed and resold as-is: pricing drops any packaging charge for these
+            (sourcing.ts), so don't offer a field that would silently not count. */}
+        {productSourcing(seg.productId) !== 'TRADED_FINISHED' &&
+          item.packagingCharges.map((charge, chargeIdx) => (
+            <div key={chargeIdx} className="tag-row" style={{ marginTop: 10 }}>
+              <input
+                aria-label="Packaging charge"
+                placeholder="Extra packaging, such as a gift box"
+                value={charge.description}
+                onChange={(e) => updatePackagingCharge(segIdx, itemIdx, chargeIdx, { description: e.target.value })}
+                style={{ flex: 1, minWidth: 0, maxWidth: 420 }}
+              />
+              <input
+                type="number"
+                step="any"
+                aria-label="Rupees a piece"
+                placeholder="₹ a piece"
+                value={charge.ratePerPiece}
+                onChange={(e) => updatePackagingCharge(segIdx, itemIdx, chargeIdx, { ratePerPiece: e.target.value })}
+                style={{ width: 110 }}
+              />
+              <button className="btn small danger-ghost" onClick={() => removePackagingCharge(segIdx, itemIdx, chargeIdx)}>
+                Remove
+              </button>
+            </div>
+          ))}
+        <div className="tag-row" style={{ marginTop: 10 }}>
+          {productSourcing(seg.productId) !== 'TRADED_FINISHED' && (
+            <button className="btn small" onClick={() => addPackagingCharge(segIdx, itemIdx)}>
+              + Add packaging charge
+            </button>
+          )}
+          {mode === 'bundle' && (
+            <button className="btn small" title="Add another item like this one" onClick={() => duplicateItem(segIdx, itemIdx)}>
+              Duplicate item
+            </button>
+          )}
+          {mode === 'bundle' && seg.items.length > 1 && (
+            <button className="btn small danger-ghost" onClick={() => removeItem(segIdx, itemIdx)}>
+              Remove item
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function yarnFields(seg: FormSegment, segIdx: number) {
+    const manufactured = productSourcing(seg.productId) === 'MANUFACTURED';
+    const isYarnDyed = products.find((p) => p.id === seg.productId)?.colorMethod === 'YARN_DYED';
+    const onFile = editingLineId ? quote!.lines.find((l) => l.id === editingLineId)?.segments[segIdx] : undefined;
+    const total = segmentMixingTotal(seg);
+    if (mode === 'single' && !showYarnEditorSingle) {
+      return (
+        <div>
+          <button className="btn small" onClick={() => setShowYarnEditorSingle(true)}>
+            {manufactured ? 'Edit yarn recipe' : 'Edit purchased material'}
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div>
+        <div className="panel-head">
+          <h4>
+            {manufactured ? 'Yarn recipe' : 'Purchased material'}{' '}
+            {seg.yarnComponents.length > 0 && <span className={`count${Math.abs(total - 100) > 0.5 ? ' off' : ''}`}>adds up to {total.toFixed(1)}%</span>}
+          </h4>
+          {mode === 'single' && (
+            <button className="btn small quiet" onClick={() => setShowYarnEditorSingle(false)}>
+              Hide
+            </button>
+          )}
+        </div>
+        {(onFile?.greigePricePerKg != null || onFile?.greigeBought) && (
+          <p className="hint">This product is costed as bought greige. The recipe is kept but not used until it is switched back (Buy greige? on the set).</p>
+        )}
+        <div className="table-scroll overflow-visible">
+          <table>
+            <thead>
+              <tr>
+                <th>Slot</th>
+                <th>Raw material</th>
+                <th className="right">Mixing %</th>
+                {isYarnDyed && (
+                  <>
+                    <th className="right">Dyeing cost per kg (₹)</th>
+                    <th>Dye variant or shade</th>
+                  </>
+                )}
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {seg.yarnComponents.map((row, rowIdx) => {
+                const hint = aiHint(aiHints?.segments[segIdx]?.yarnComponents[rowIdx]?.rawMaterial);
+                return (
+                  <tr key={rowIdx}>
+                    <td>
+                      <input aria-label="Slot" value={row.slot} onChange={(e) => updateYarnRow(segIdx, rowIdx, { slot: e.target.value })} style={{ width: 110 }} />
+                      <FieldError show={attemptedSubmit && !row.slot.trim()} message="Name the slot." />
+                    </td>
+                    <td>
+                      <SearchableSelect
+                        value={row.rawMaterialId}
+                        onChange={(v) => updateYarnRow(segIdx, rowIdx, { rawMaterialId: v === '' ? '' : Number(v) })}
+                        options={rawMaterials.map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
+                        recentValues={recentRawMaterials}
+                        style={{ minWidth: 160 }}
+                      />
+                      {hint && <div className="hint warn">{hint}</div>}
+                      <FieldError show={attemptedSubmit && !row.rawMaterialId} message="Choose a raw material." />
+                    </td>
+                    <td className="right">
+                      <NumberInput
+                        aria-label="Mixing %"
+                        value={row.mixingPct}
+                        onChange={(n) => updateYarnRow(segIdx, rowIdx, { mixingPct: n })}
+                        style={{ width: 84, textAlign: 'right' }}
+                      />
+                      {yarnSlotRowCount(seg, row.slot) > 1 && isLastRowOfSlot(seg, rowIdx) && (
+                        <div className="hint">
+                          {row.slot} in all: {yarnSlotTotal(seg, row.slot).toFixed(1)}%
+                        </div>
+                      )}
+                      <FieldError show={attemptedSubmit && !(Number(row.mixingPct) > 0)} message="Above 0." />
+                    </td>
+                    {isYarnDyed && (
+                      <>
+                        <td className="right">
+                          <NumberInput
+                            aria-label="Dyeing cost per kg"
+                            value={row.dyeingCostPerKg}
+                            onChange={(n) => updateYarnRow(segIdx, rowIdx, { dyeingCostPerKg: n })}
+                            style={{ width: 100, textAlign: 'right' }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            aria-label="Dye variant or shade"
+                            value={row.dyeVariant}
+                            onChange={(e) => updateYarnRow(segIdx, rowIdx, { dyeVariant: e.target.value })}
+                            placeholder={row.dyeingCostPerKg ? 'VAT Dark' : 'White / Undyed'}
+                            style={{ width: 140 }}
+                          />
+                        </td>
+                      </>
+                    )}
+                    <td className="right">
+                      <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
+                        {isYarnDyed && (
+                          <button className="btn small" title="Split this slot into another dye variant" onClick={() => addYarnVariant(segIdx, rowIdx)}>
+                            + Variant
+                          </button>
+                        )}
+                        <button className="btn small danger-ghost" onClick={() => removeYarnRow(segIdx, rowIdx)}>
+                          Remove
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <FieldError show={attemptedSubmit && !!seg.productId && seg.yarnComponents.length === 0} message="Add at least one slot." />
+        <button className="btn small" style={{ marginTop: 8 }} onClick={() => addYarnRow(segIdx)}>
+          + Add slot
+        </button>
+      </div>
+    );
+  }
+
+  const editingSetNo = editingLineId ? quote.lines.findIndex((l) => l.id === editingLineId) + 1 : 0;
+  const setFormPanel = canEditLines && showForm && (
+    <div className="panel set-form" id="set-form">
+      <div className="panel-head">
+        <h3>{editingSetNo ? `Edit set ${editingSetNo}` : newArticleFromSetNo ? 'New article' : 'New set'}</h3>
+        <div className="segmented" role="group" aria-label="What is being quoted">
+          <button aria-pressed={mode === 'single'} onClick={toSingleMode} disabled={!canUseSingleMode(form)} title={canUseSingleMode(form) ? undefined : 'Remove the extra segments and items first'}>
+            Single product
+          </button>
+          <button aria-pressed={mode === 'bundle'} onClick={() => setMode('bundle')}>
+            Set or bundle
+          </button>
+        </div>
+      </div>
+      {newArticleFromSetNo != null && (
+        <Alert type="success">
+          Started from set {newArticleFromSetNo}: its product, yarn mix and sizes are filled in. Enter this article's own reference, colour, quantity and target
+          price. It is saved as a separate set.
+        </Alert>
+      )}
+      {aiHints && (
+        <Alert type="success">
+          Filled in from your upload. Check every box before saving; where nothing matched, the text that was read is shown below the box.
+          {aiHints.warnings.length > 0 && (
+            <ul>
+              {aiHints.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </Alert>
+      )}
+      {mode === 'bundle' && (
+        <p className="muted" style={{ margin: '0 0 14px', maxWidth: '80ch' }}>
+          For items sold together at one price, such as a bath towel with a hand towel. Each segment below is one yarn quality, and can hold several items made from it.
+        </p>
+      )}
+
+      <div className="form-grid">
+        {!editingLineId && templates.length > 0 && (
+          <Field>
+            <label>Start from a template</label>
+            <SearchableSelect<number>
+              value={selectedTemplateId === '' ? '' : Number(selectedTemplateId)}
+              onChange={(v) => (v !== '' ? loadTemplate(v) : setSelectedTemplateId(''))}
+              options={templates.map((t) => ({ value: t.id, label: t.name }))}
+              placeholder="None"
+              disabled={saving.busy}
+            />
+          </Field>
+        )}
+        <Field>
+          <label>Colour</label>
+          <SearchableSelect<string>
+            value={form.color}
+            onChange={(v) => setForm({ ...form, color: v === '' ? '' : v })}
+            options={colors.map((c) => ({ value: c.color, label: c.color }))}
+            allowFreeText
+            placeholder="Type or choose"
+          />
+          <FieldError show={attemptedSubmit && !form.color.trim()} message="Enter a colour." />
+        </Field>
+        <Field>
+          <label>Article ref.</label>
+          <input value={form.articleRef} onChange={(e) => setForm({ ...form, articleRef: e.target.value })} />
+        </Field>
+        <Field>
+          <label>{mode === 'single' ? 'Quantity (pcs)' : 'Sets ordered'}</label>
+          <input type="number" min={1} step={1} value={form.qtySets} onChange={(e) => setForm({ ...form, qtySets: e.target.value })} />
+          <FieldError show={attemptedSubmit && !wholeNumber(form.qtySets)} message="Enter a whole number, 1 or more." />
+        </Field>
+        <Field>
+          <label>
+            Target price per {mode === 'single' ? 'piece' : 'set'} ({currency}) <span className="muted">optional</span>
+          </label>
+          <input type="number" step="any" min={0} value={form.targetPrice} onChange={(e) => setForm({ ...form, targetPrice: e.target.value })} />
+          <FieldError show={attemptedSubmit && !!form.targetPrice && !moreThanZero(form.targetPrice)} message="Enter a price above 0, or leave it empty." />
+        </Field>
+      </div>
+
+      {form.segments.map((seg, segIdx) => {
+        const productHint = aiHint(aiHints?.segments[segIdx]?.product);
+        return (
+          <div key={segIdx} className="segment-box">
+            {mode === 'bundle' && (
+              <div className="panel-head">
+                <h4>Segment {segIdx + 1}</h4>
+                <div className="tag-row">
+                  <button className="btn small" onClick={() => duplicateSegment(segIdx)} title="Add another product priced off this same yarn mix, without entering the recipe again">
+                    Duplicate (same yarn mix)
+                  </button>
+                  {form.segments.length > 1 && (
+                    <button className="btn small danger-ghost" onClick={() => removeSegment(segIdx)}>
+                      Remove segment
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="product-row">
+              <Field style={{ width: 340 }}>
+                <label>Product (quality)</label>
+                <SearchableSelect
+                  value={seg.productId}
+                  onChange={(v) => setSegmentProduct(segIdx, Number(v))}
+                  options={products.map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
+                  recentValues={recentProducts}
+                />
+                {productHint && <span className="hint warn">{productHint}</span>}
+                <FieldError show={attemptedSubmit && !seg.productId} message="Choose a product." />
+              </Field>
+              <button className="btn" onClick={() => setDesignPickerSeg(segIdx)} title="Choose a design from the product library to fill in the product, item type and size">
+                Pick from library...
+              </button>
+            </div>
+            {yarnFields(seg, segIdx)}
+            {seg.items.map((item, itemIdx) => itemFields(seg, segIdx, item, itemIdx))}
+            <div>
+              {mode === 'bundle' ? (
+                <button className="btn small" onClick={() => addItem(segIdx)}>
+                  + Add item to this segment
+                </button>
+              ) : (
+                <button className="btn small" title="Adds a second size of this product to the same set" onClick={() => addSizeFromSingle(segIdx)}>
+                  {productSourcing(seg.productId) === 'MANUFACTURED' ? '+ Add another size (same product and yarn mix)' : '+ Add another size (same product)'}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {mode === 'bundle' && (
+        <button className="btn" onClick={addSegment}>
+          + Add segment (another yarn quality)
+        </button>
+      )}
+
+      <div className="set-form-end">
+        {(saving.error || (attemptedSubmit && !formIsValid())) && <Alert type="error">{saving.error ?? 'Some boxes still need filling in. They are marked in red.'}</Alert>}
+        <div className="tag-row">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={alsoSaveTemplate}
+              onChange={(e) => {
+                setAlsoSaveTemplate(e.target.checked);
+                if (e.target.checked && !templateName.trim()) {
+                  const firstCode = products.find((p) => p.id === form.segments[0]?.productId)?.code;
+                  setTemplateName(form.articleRef.trim() || [firstCode, form.color].filter(Boolean).join(', '));
+                }
+              }}
+            />
+            Also save as a template for repeat orders
+          </label>
+          {alsoSaveTemplate && <input aria-label="Template name" placeholder="Template name" value={templateName} onChange={(e) => setTemplateName(e.target.value)} style={{ width: 260 }} />}
+          <FieldError show={attemptedSubmit && alsoSaveTemplate && !templateName.trim()} message="Enter a template name." />
+        </div>
+        <div className="modal-actions">
+          <button className="btn" onClick={cancelForm} disabled={saving.busy}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={submitSet} disabled={saving.busy}>
+            {saving.busy ? 'Working...' : editingLineId ? 'Save set' : 'Add set'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div>
+      <Link to="/quotes" className="back-link">
+        All quotes
+      </Link>
       <div className="toolbar">
-        <div>
-          <h2 style={{ marginBottom: 4 }}>
-            Quote {quote.quoteNo} <span className={`badge ${statusBadgeClass(quote.status)}`}>{statusLabel(quote.status)}</span>
-          </h2>
-          {editingEnquiryNo ? (
-            <div className="tag-row" style={{ marginBottom: 8 }}>
-              <span className="muted" style={{ fontSize: 13 }}>
-                Customer enquiry no.
-              </span>
-              <input
-                value={enquiryNoInput}
-                onChange={(e) => setEnquiryNoInput(e.target.value)}
-                placeholder="their RFQ / reference number"
-                style={{ width: 220 }}
-              />
-              <button className="btn small primary" onClick={saveEnquiryNo}>
-                Save
-              </button>
-              <button className="btn small" onClick={() => setEditingEnquiryNo(false)}>
-                Cancel
-              </button>
-            </div>
-          ) : (
-            (ownerCanEdit || isSupervisor) && (
-              <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 13 }}>
-                Customer enquiry no.: {quote.customerEnquiryNo || <em>not set</em>}{' '}
-                <button className="btn small" onClick={openEnquiryNoEditor} style={{ marginLeft: 6 }}>
-                  Edit
-                </button>
-              </p>
-            )
-          )}
-          {!editingEnquiryNo && !(ownerCanEdit || isSupervisor) && quote.customerEnquiryNo && (
-            <p className="muted" style={{ marginTop: 0, marginBottom: 8, fontSize: 13 }}>
-              Customer enquiry no.: {quote.customerEnquiryNo}
-            </p>
-          )}
-        </div>
-        <div className="action-bar">
-          {hasWorkflowActions && (
-            <div className="action-group">
-              {canSubmit && (
-                <button className="btn primary" onClick={submitQuote}>
-                  {quote.status === 'RETURNED' ? 'Resubmit for approval' : 'Submit for approval'}
-                </button>
-              )}
-              {canApproveOrReject && (
-                <>
-                  <button className="btn success" onClick={approveQuote}>
-                    Approve
-                  </button>
-                  <button className="btn danger" onClick={rejectQuote}>
-                    Reject
-                  </button>
-                </>
-              )}
-              {canSendBack && (
-                <button
-                  className="btn"
-                  onClick={sendBackQuote}
-                  title="Return this quote to the merchandiser with remarks, so they can correct it and submit again"
-                >
-                  Send back for correction
-                </button>
-              )}
-              {canMarkSent && (
-                <button className="btn primary" onClick={markSent}>
-                  Mark as sent to customer
-                </button>
-              )}
-              {canLock && (
-                <button className="btn primary" onClick={lockQuote} title="Generates a permanent Cost Verification Number (CVN) and freezes pricing for good">
-                  Lock &amp; Finalize
-                </button>
-              )}
-              {canRecordOutcome && (
-                <>
-                  <button className="btn success" onClick={() => setEnquiryStatus('CONVERTED_TO_ORDER')}>
-                    Converted to Order
-                  </button>
-                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_PRICE')}>
-                    Lost - Price
-                  </button>
-                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_MOQ')}>
-                    Lost - MOQ
-                  </button>
-                  <button className="btn danger-ghost" onClick={() => setEnquiryStatus('LOST_LEAD_TIME')}>
-                    Lost - Lead Time
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+        <h2>
+          {shortQuoteNo(quote.quoteNo)} <span className="for">{quote.customer.name}</span> <StatusBadge status={quote.status} />
+        </h2>
+        {hasWorkflowActions && (
           <div className="action-group">
-            <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/pdf`, `${quote.quoteNo}.pdf`)}>
-              Download PDF
-            </button>
-            <button className="btn" onClick={() => openBinary(`/quotes/${quote.id}/xlsx`, `${quote.quoteNo}.xlsx`)}>
-              Download Excel
-            </button>
-            {(isSupervisor || isFinanceManager) && (
-              <button
-                className="btn"
-                onClick={() => openBinary(`/quotes/${quote.id}/xlsx-detailed`, `${quote.quoteNo}-detailed.xlsx`)}
-                title="Full cost build-up as live Excel formulas, one sheet per item"
-              >
-                Download Excel (with formulas)
+            {canSendBack && (
+              <button className="btn" disabled={act.busy} onClick={sendBackQuote} title="Return this quote to the merchandiser with remarks, so they can correct it and submit again">
+                Send back for correction
               </button>
             )}
-            {isSupervisor && !pricingLocked && (
-              <label className={`btn${importing ? ' disabled' : ''}`} style={{ cursor: importing ? 'default' : 'pointer' }}>
-                {importing ? 'Uploading...' : 'Upload revised cost sheet'}
-                <input type="file" accept=".xlsx" onChange={handleCostSheetUpload} disabled={importing} style={{ display: 'none' }} />
-              </label>
+            {canApproveOrReject && (
+              <>
+                <button className="btn danger-ghost" disabled={act.busy} onClick={rejectQuote}>
+                  Reject
+                </button>
+                <button className="btn success" disabled={act.busy} onClick={() => change('approve')}>
+                  Approve
+                </button>
+              </>
             )}
-          </div>
-          {(canSaveAsTemplate || canDuplicate) && (
-            <div className="action-group">
-              {canSaveAsTemplate && (
-                <button className="btn" onClick={saveQuoteAsTemplateGroup} title="Save every set in this quote as one named, reusable recipe">
-                  Save quote as template
+            {canRecordOutcome && (
+              <>
+                {(['LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'] as const).map((s) => (
+                  <button key={s} className="btn danger-ghost" disabled={act.busy} onClick={() => recordOutcome(s)}>
+                    {statusLabel(s)}
+                  </button>
+                ))}
+                <button className="btn success" disabled={act.busy} onClick={() => recordOutcome('CONVERTED_TO_ORDER')}>
+                  Converted to order
                 </button>
-              )}
-              {canDuplicate && (
-                <button
-                  className="btn"
-                  onClick={duplicateQuote}
-                  disabled={duplicating}
-                  title="Create a new DRAFT quote with every Set/Segment/Item copied from this one"
-                >
-                  {duplicating ? 'Duplicating...' : 'Duplicate quote'}
-                </button>
-              )}
-            </div>
-          )}
-          <div className="action-group">
-            <button className="btn" onClick={() => navigate('/quotes')}>
-              Back to list
-            </button>
-            {isSupervisor && (
-              <button className="btn danger" onClick={deleteQuote}>
-                Delete quote
+              </>
+            )}
+            {canLock && (
+              <button className="btn primary" disabled={act.busy} onClick={lockQuote} title="Issues a permanent Cost Verification Number (CVN) and closes the pricing">
+                Lock &amp; finalize
+              </button>
+            )}
+            {canMarkSent && (
+              <button className="btn primary" disabled={act.busy} onClick={() => change('mark-sent')}>
+                Mark as sent to customer
+              </button>
+            )}
+            {canSubmit && (
+              <button className="btn primary" disabled={act.busy} onClick={() => change('submit')}>
+                {quote.status === 'RETURNED' ? 'Resubmit for approval' : 'Submit for approval'}
               </button>
             )}
           </div>
-        </div>
+        )}
+      </div>
+
+      <div className="doc-bar">
+        <button className="btn small" onClick={() => download('pdf', `${quote.quoteNo}.pdf`)}>
+          Download PDF
+        </button>
+        <button className="btn small" onClick={() => download('xlsx', `${quote.quoteNo}.xlsx`)}>
+          Download Excel
+        </button>
+        {seesCosts && (
+          <button className="btn small" onClick={() => download('xlsx-detailed', `${quote.quoteNo}-detailed.xlsx`)} title="The full cost build-up as live Excel formulas, one sheet per item">
+            Cost sheet (Excel with formulas)
+          </button>
+        )}
+        {canOverridePrices && (
+          <label className={`btn small${act.busy ? ' disabled' : ''}`}>
+            {uploading === 'cost sheet' ? 'Uploading...' : 'Upload revised cost sheet'}
+            <input type="file" accept=".xlsx" className="file-in-button" onChange={handleCostSheetUpload} disabled={act.busy} />
+          </label>
+        )}
+        <span className="gap" />
+        {canSaveAsTemplate && (
+          <button className="btn small" onClick={saveQuoteAsTemplateGroup} title="Keep every set in this quote under one name, to add them all to a later quote">
+            Save quote as template
+          </button>
+        )}
+        {canDuplicate && (
+          <button className="btn small" onClick={duplicateQuote} disabled={act.busy} title="Start a new draft with every set copied from this one">
+            Duplicate quote
+          </button>
+        )}
+        {isSupervisor && (
+          <button className="btn small danger-ghost" onClick={deleteQuote} disabled={act.busy}>
+            Delete quote
+          </button>
+        )}
       </div>
 
       {error && <Alert type="error">{error}</Alert>}
       {importMessage && <Alert type="success">{importMessage}</Alert>}
       {quote.status === 'RETURNED' && latestReturn && (
         <Alert type="warning">
-          <strong>Sent back for correction</strong> by {latestReturn.returnedBy.name} on {new Date(latestReturn.returnedAt).toLocaleString()}:
+          <strong>Sent back for correction</strong> by {latestReturn.returnedBy.name} on {dateTime(latestReturn.returnedAt)}:
           <div style={{ margin: '6px 0', whiteSpace: 'pre-wrap' }}>&ldquo;{latestReturn.remarks}&rdquo;</div>
-          {ownerCanEdit
-            ? 'Make the corrections below, then press "Resubmit for approval".'
-            : `Waiting for ${quote.createdBy?.name ?? 'the merchandiser'} to correct it and resubmit.`}
+          {ownerCanEdit ? 'Make the corrections below, then press "Resubmit for approval".' : `Waiting for ${quote.createdBy?.name ?? 'the merchandiser'} to correct it and resubmit.`}
         </Alert>
       )}
+      {costDrift?.hasChanged && !costDriftDismissed && (
+        <Alert type="warning">
+          <div className="tag-row">
+            <span>Costs have changed since this quote was priced: {costChange}.</span>
+            <button className="btn small" aria-expanded={costDriftExpanded} onClick={() => setCostDriftExpanded((v) => !v)}>
+              {costDriftExpanded ? 'Hide details' : 'Review changes'}
+            </button>
+            {canEditLines && applyCostsButton(true)}
+            <button className="btn small quiet" onClick={() => setCostDriftDismissed(true)}>
+              Dismiss
+            </button>
+          </div>
+          {costDriftExpanded && <div style={{ marginTop: 10 }}>{renderCostDriftLines()}</div>}
+        </Alert>
+      )}
+      {costDriftModalOpen && canEditLines && costDrift?.hasChanged && (
+        <Modal title="Costs have changed since this quote was priced" onClose={() => setCostDriftModalOpen(false)} error={error}>
+          <p style={{ marginTop: 0 }}>
+            At today's yarn and processing rates this quote goes from {costChange}. Choose which changes to carry into it, or come back to this later.
+          </p>
+          {renderCostDriftLines()}
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setCostDriftModalOpen(false)}>
+              Review later
+            </button>
+            {applyCostsButton(false)}
+          </div>
+        </Modal>
+      )}
+      {warnings.map((w, i) => (
+        <Alert key={i} type="warning">
+          {w}
+        </Alert>
+      ))}
+      {quote.remarks && <Alert type={quote.status === 'REJECTED' ? 'error' : 'success'}>Remarks: {quote.remarks}</Alert>}
+
+      {quote.locked && (
+        <div className="cvn-panel">
+          <h3>Locked and finalized</h3>
+          <dl className="facts">
+            <Fact label="Cost Verification Number (CVN)">
+              <span className="cvn-number">{quote.finalReferenceNo}</span>
+            </Fact>
+            <Fact label="Locked by">{quote.lockedBy?.name ?? '-'}</Fact>
+            <Fact label="Locked at">{dateTime(quote.lockedAt)}</Fact>
+          </dl>
+        </div>
+      )}
+
+      <div className="panel">
+        <dl className="facts">
+          <Fact label="Quote value">
+            <strong>{quote.lines.length ? money(quoteValue(quote), currency) : '-'}</strong>
+            {freight.applies && <span className="muted"> plus {money(quote.containerCostTotal, currency)} freight</span>}
+          </Fact>
+          <Fact label="Customer enquiry no.">
+            {editingEnquiryNo ? (
+              <span className="tag-row">
+                <input aria-label="Customer enquiry no." autoFocus value={enquiryNoInput} onChange={(e) => setEnquiryNoInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveEnquiryNo()} style={{ width: 170 }} />
+                <button className="btn small primary" onClick={saveEnquiryNo} disabled={act.busy}>
+                  Save
+                </button>
+                <button className="btn small" onClick={() => setEditingEnquiryNo(false)}>
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <>
+                {quote.customerEnquiryNo || <span className="muted">Not set</span>}
+                {canEditDetails && ' '}
+                {canEditDetails && (
+                  <button className="link" aria-label="Edit the customer enquiry number" onClick={openEnquiryNoEditor}>
+                    Edit
+                  </button>
+                )}
+              </>
+            )}
+          </Fact>
+          <Fact label="Payment terms">{quote.paymentTerms || '-'}</Fact>
+          <Fact label="Freight terms">
+            {freight.termsLabel || quote.freightTerms || '-'}
+            {quote.incoterm && ALLOCATED_INCOTERMS.includes(quote.incoterm) && quote.containerCostTotal != null && (
+              <span className="muted"> (container cost {money(quote.containerCostTotal, currency)})</span>
+            )}
+            {' '}
+            {!editingShipping && canEditDetails && !pricingLocked && (
+              <button className="link" aria-label="Edit the freight terms" onClick={openShippingEditor}>
+                Edit
+              </button>
+            )}
+          </Fact>
+          <Fact label="Created by">{quote.createdBy?.name}</Fact>
+          {shortQuoteNo(quote.quoteNo) !== quote.quoteNo && <Fact label="Temporary number">{quote.quoteNo}</Fact>}
+          <Fact label="Purchase order">
+            {quote.purchaseOrderFileName ? (
+              <>
+                <button className="link" onClick={() => download('purchase-order', quote.purchaseOrderFileName!)}>
+                  {quote.purchaseOrderFileName}
+                </button>
+                <div className="hint">
+                  Uploaded by {quote.purchaseOrderUploadedBy?.name}
+                  {quote.purchaseOrderUploadedAt && `, ${date(quote.purchaseOrderUploadedAt)}`}
+                </div>
+              </>
+            ) : (
+              <span className="muted">{canLock || quote.status === 'CONVERTED_TO_ORDER' ? 'None yet, needed before "Lock & finalize"' : 'None yet'}</span>
+            )}
+            {' '}
+            {canUploadPO && (
+              <label className={`link${act.busy ? ' disabled' : ''}`}>
+                {uploading === 'purchase order' ? 'Uploading...' : quote.purchaseOrderFileName ? 'Replace' : 'Upload'}
+                <input type="file" accept=".pdf,.jpg,.jpeg,.png" className="file-in-button" aria-label="Upload the purchase order" onChange={handlePurchaseOrderUpload} disabled={act.busy} />
+              </label>
+            )}
+          </Fact>
+        </dl>
+
+        {editingShipping && (
+          <div className="inline-form">
+            <div className="form-grid">
+              <Field>
+                <label>Incoterm</label>
+                <select value={shippingForm.incoterm} onChange={(e) => setShippingForm({ ...shippingForm, incoterm: e.target.value as '' | Incoterm })}>
+                  <option value="">FOB (default)</option>
+                  {ALLOCATED_INCOTERMS.map((it) => (
+                    <option key={it} value={it}>
+                      {INCOTERM_LABELS[it]}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field>
+                <label>{shippingForm.incoterm === 'DOOR_DELIVERY' ? 'Delivery address' : 'Port of discharge or freight terms'}</label>
+                <input value={shippingForm.freightTerms} onChange={(e) => setShippingForm({ ...shippingForm, freightTerms: e.target.value })} />
+              </Field>
+              {shippingForm.incoterm && ALLOCATED_INCOTERMS.includes(shippingForm.incoterm) && (
+                <Field>
+                  <label>Container cost, total ({currency})</label>
+                  <input type="number" step="any" min={0} value={shippingForm.containerCostTotal} onChange={(e) => setShippingForm({ ...shippingForm, containerCostTotal: e.target.value })} />
+                </Field>
+              )}
+            </div>
+            <div className="modal-actions">
+              <button className="btn" onClick={() => setEditingShipping(false)}>
+                Cancel
+              </button>
+              <button className="btn primary" onClick={saveShipping} disabled={act.busy}>
+                {act.busy ? 'Saving...' : 'Save freight terms'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {seesCosts && (
+        <div className="panel">
+          <div className="panel-head">
+            <h3>Margin and terms</h3>
+            {canOverridePrices && !showTermsEditor && (
+              <button className="btn small" onClick={openTermsEditor}>
+                Change terms for this quote
+              </button>
+            )}
+          </div>
+          {showTermsEditor ? (
+            <>
+              <div className="form-grid">
+                {TERMS.map((t) => (
+                  <Field key={t.key}>
+                    <label>
+                      {t.label} % <span className="muted">customer: {pct(t.standard)}</span>
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder={String(toPercentInput(t.standard))}
+                      value={termsForm[t.key]}
+                      onChange={(e) => setTermsForm((f) => ({ ...f, [t.key]: e.target.value }))}
+                    />
+                  </Field>
+                ))}
+              </div>
+              <p className="hint">Leave a box empty to use the customer's own figure. Saving prices every set in this quote again.</p>
+              <div className="modal-actions">
+                {termsOverridden && (
+                  <button className="btn" disabled={act.busy} onClick={() => saveTerms({ marginPct: '', commissionPct: '', wcInterestPct: '', lcInterestPct: '' })}>
+                    Go back to the customer's terms
+                  </button>
+                )}
+                <button className="btn" onClick={() => setShowTermsEditor(false)}>
+                  Cancel
+                </button>
+                <button className="btn primary" disabled={act.busy} onClick={() => saveTerms(termsForm)}>
+                  {act.busy ? 'Saving...' : 'Save terms'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <dl className="facts">
+              {consolidated && (
+                <>
+                  <Fact label="Margin across the quote">
+                    <span className="figure">{pct(consolidated.blendedPct)}</span>
+                  </Fact>
+                  <Fact label="Total margin">
+                    <span className="figure">{money(consolidated.totalMargin, currency)}</span>
+                  </Fact>
+                </>
+              )}
+              {TERMS.map((t) => (
+                <Fact key={t.key} label={t.key === 'marginPct' ? 'Standard margin' : t.label}>
+                  {pct(t.override ?? t.standard)}
+                  {t.override != null && <span className="muted"> (customer: {pct(t.standard)})</span>}
+                </Fact>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
+
+      {seesCosts && quote.lines.length > 0 && (
+        <>
+          <h3 className="section">All items</h3>
+          <div className="panel">
+            <table>
+              <thead>
+                <tr>
+                  <th>Set</th>
+                  <th>Product</th>
+                  <th>Article</th>
+                  <th>Item</th>
+                  <th>Size</th>
+                  <th className="right">GSM</th>
+                  <th className="right">Pieces per set</th>
+                  <th className="right">Pieces</th>
+                  <th className="right">Weight (kg)</th>
+                  <th className="right">Rate per kg</th>
+                  <th className="right">Rate per piece</th>
+                  <th className="right">Margin</th>
+                  <th className="right">Total margin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {quote.lines.flatMap((line, lineIdx) =>
+                  line.segments.flatMap((seg) =>
+                    seg.items.map((item) => {
+                      const b = breakupOf(item);
+                      const pieces = item.qtyPerSet * line.qtySets;
+                      const perPiece = b?.ratePerPiece?.[currency];
+                      return (
+                        <tr key={`${line.id}-${item.id}`}>
+                          <td>{lineIdx + 1}</td>
+                          <td>{[seg.product?.code, seg.product?.name].filter(Boolean).join(', ')}</td>
+                          <td>{line.articleRef || '-'}</td>
+                          <td>{item.itemType?.name}</td>
+                          <td className="mono">{itemSize(item)}</td>
+                          <td className="right mono">{item.gsm}</td>
+                          <td className="right mono">{item.qtyPerSet}</td>
+                          <td className="right mono">{num(pieces)}</td>
+                          <td className="right mono">{num((item.qtyKg ?? 0) * line.qtySets, 2)}</td>
+                          <td className="right mono">{money(b?.ratePerKg?.[currency], currency, 4)}</td>
+                          <td className="right mono">{money(perPiece, currency, 4)}</td>
+                          <td className="right mono">{pct(b?.marginPct)}</td>
+                          <td className="right mono">{money(perPiece != null && b?.marginPct != null ? perPiece * pieces * b.marginPct : null, currency)}</td>
+                        </tr>
+                      );
+                    }),
+                  ),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      <h3 className="section">{quote.lines.length ? count(quote.lines.length, 'set') : 'Sets'}</h3>
+      {quote.lines.map((line, lineIdx) => (
+        <Fragment key={line.id}>
+          {setCard(line, lineIdx)}
+          {editingLineId === line.id && setFormPanel}
+        </Fragment>
+      ))}
+      {quote.lines.length === 0 && !showForm && (
+        <div className="panel empty">{canEditLines ? 'Nothing quoted yet. Add the first set: a product, its size and GSM, and the quantity.' : 'Nothing quoted yet.'}</div>
+      )}
+      {!editingLineId && setFormPanel}
+
+      {canEditLines && !showForm && (
+        <div className="tag-row add-set">
+          <button className="btn primary" onClick={startNewSet}>
+            + Add set
+          </button>
+          <button className="btn" onClick={() => setShowAiExtractForNewSet(true)} title="Reads a screenshot, an Excel file or a pasted e-mail and fills in a new set for you to check">
+            Fill in a set from a file or e-mail
+          </button>
+          {templateGroups.length > 0 && (
+            <SearchableSelect<number>
+              value={selectedGroupId === '' ? '' : Number(selectedGroupId)}
+              disabled={act.busy}
+              onChange={(v) => {
+                if (v !== '') applyTemplateGroup(v);
+              }}
+              options={templateGroups.map((g) => ({ value: g.id, label: `${g.name} (${count(g.setCount, 'set')})` }))}
+              placeholder={selectedGroupId ? 'Adding the sets...' : 'Add all sets from a saved quote'}
+              style={{ width: 290 }}
+            />
+          )}
+        </div>
+      )}
+
+      {seesCosts && pricingHistory.length > 0 && (
+        <>
+          <h3 className="section">What {quote.customer.name} was quoted before</h3>
+          <div className="scroll-box panel-gap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Quote</th>
+                  <th>Article</th>
+                  <th>Product</th>
+                  <th>Item</th>
+                  <th>Size</th>
+                  <th>Colour</th>
+                  <th className="right">Rate per kg</th>
+                  <th className="right">Rate per piece</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pricingHistory.map((r, i) => (
+                  <tr key={i}>
+                    <td className="mono">{date(r.date)}</td>
+                    <td className="mono">{shortQuoteNo(r.quoteNo)}</td>
+                    <td>{r.articleRef || '-'}</td>
+                    <td>{r.productCode}</td>
+                    <td>{r.itemType}</td>
+                    <td className="mono">{r.size.replace(/^([\d.]+)x([\d.]+)$/, '$1 x $2 cm')}</td>
+                    <td>{r.color}</td>
+                    <td className="right mono">{money(r.ratePerKg, r.currency, 4)}</td>
+                    <td className="right mono">{money(r.ratePerPiece, r.currency, 4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {revisions.length > 0 && (
+        <>
+          <h3 className="section">Price changes since it was first quoted</h3>
+          <div className="scroll-box panel-gap">
+            <table>
+              <thead>
+                <tr>
+                  <th>No.</th>
+                  <th>When</th>
+                  <th>By</th>
+                  <th>Price per set at that point</th>
+                </tr>
+              </thead>
+              <tbody>
+                {revisions.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.revisionNo}</td>
+                    <td className="mono">{dateTime(r.createdAt)}</td>
+                    <td>{r.createdBy?.name ?? '-'}</td>
+                    <td>{r.snapshot.lines.map((l) => `${l.color} ${money(l.ratePerSet?.[currency], currency, 4)}`).join(', ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
       {quote.returns && quote.returns.length > 0 && (
-        <details className="panel" style={{ padding: '10px 16px' }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
-            Correction history ({quote.returns.length} time{quote.returns.length === 1 ? '' : 's'} sent back)
-          </summary>
-          <div className="scroll-box" style={{ marginTop: 10 }}>
+        <>
+          <h3 className="section">Corrections asked for</h3>
+          <div className="scroll-box panel-gap">
             <table>
               <thead>
                 <tr>
@@ -1676,1440 +2681,16 @@ export function QuoteDetailPage() {
               <tbody>
                 {quote.returns.map((r) => (
                   <tr key={r.id}>
-                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>{new Date(r.returnedAt).toLocaleString()}</td>
+                    <td className="mono">{dateTime(r.returnedAt)}</td>
                     <td>{r.returnedBy.name}</td>
                     <td style={{ whiteSpace: 'pre-wrap' }}>{r.remarks}</td>
-                    <td className="muted" style={{ whiteSpace: 'nowrap' }}>
-                      {r.resubmittedAt ? `Resubmitted ${new Date(r.resubmittedAt).toLocaleString()}` : 'Waiting for merchandiser'}
-                    </td>
+                    <td className="mono">{r.resubmittedAt ? `Resubmitted ${dateTime(r.resubmittedAt)}` : 'Waiting for the merchandiser'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </details>
-      )}
-      {costDrift?.hasChanged && !costDriftDismissed && (
-        <Alert type="warning">
-          <div>
-            Costs have changed since this quote was priced: {symbol}
-            {costDrift.oldTotal.toFixed(2)} &rarr; {symbol}
-            {costDrift.newTotal.toFixed(2)} ({costDrift.deltaPct >= 0 ? '+' : ''}
-            {costDrift.deltaPct.toFixed(1)}%).
-            <button className="btn small" style={{ marginLeft: 8 }} onClick={() => setCostDriftExpanded((v) => !v)}>
-              {costDriftExpanded ? 'Hide details' : 'Review changes'}
-            </button>
-            {canEditLines && (
-              <button className="btn small primary" style={{ marginLeft: 8 }} disabled={applyingRevisedCosts} onClick={applyRevisedCosts}>
-                {applyingRevisedCosts ? 'Applying...' : 'Apply selected'}
-              </button>
-            )}
-            <button className="btn small" style={{ marginLeft: 8 }} onClick={() => setCostDriftDismissed(true)}>
-              Dismiss
-            </button>
-          </div>
-          {costDriftExpanded && <div style={{ marginTop: 10 }}>{renderCostDriftLines()}</div>}
-        </Alert>
-      )}
-      {costDriftModalOpen && costDrift?.hasChanged && (
-        <Modal
-          title="Costs have changed since this quote was priced"
-          onClose={() => setCostDriftModalOpen(false)}
-        >
-          <p>
-            {symbol}
-            {costDrift.oldTotal.toFixed(2)} &rarr; {symbol}
-            {costDrift.newTotal.toFixed(2)} ({costDrift.deltaPct >= 0 ? '+' : ''}
-            {costDrift.deltaPct.toFixed(1)}%)
-            {' - '}raw material/processing rates used to price this quote have since changed. Review which
-            of the changes below to carry into this quote, or come back to it later.
-          </p>
-          {renderCostDriftLines()}
-          <div className="modal-actions">
-            <button className="btn" onClick={() => setCostDriftModalOpen(false)}>
-              Review later
-            </button>
-            {canEditLines && (
-              <button className="btn primary" disabled={applyingRevisedCosts} onClick={applyRevisedCosts}>
-                {applyingRevisedCosts ? 'Applying...' : 'Apply selected'}
-              </button>
-            )}
-          </div>
-        </Modal>
-      )}
-      {warnings.map((w, i) => (
-        <Alert key={i} type="warning">
-          {w}
-        </Alert>
-      ))}
-      {quote.remarks && <Alert type={quote.status === 'REJECTED' ? 'error' : 'success'}>Remarks: {quote.remarks}</Alert>}
-
-      <div className="panel" style={{ marginBottom: 14 }}>
-        <h4 style={{ margin: '0 0 8px' }}>Purchase Order</h4>
-        {quote.purchaseOrderFileName ? (
-          <p style={{ margin: 0 }}>
-            <button className="btn small" onClick={() => openBinary(`/quotes/${quote.id}/purchase-order`, quote.purchaseOrderFileName!)}>
-              Download {quote.purchaseOrderFileName}
-            </button>
-            <span className="muted" style={{ marginLeft: 8, fontSize: 12 }}>
-              Uploaded by {quote.purchaseOrderUploadedBy?.name}
-              {quote.purchaseOrderUploadedAt && ` on ${new Date(quote.purchaseOrderUploadedAt).toLocaleDateString()}`}
-            </span>
-          </p>
-        ) : (
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            No Purchase Order on file yet - required before Lock &amp; Finalize can generate the CVN.
-          </p>
-        )}
-        {!quote.locked && ((isOwner && isMerchandiser) || isSupervisor) && (
-          <label
-            className={`btn small${uploadingPO ? ' disabled' : ''}`}
-            style={{ marginTop: 8, cursor: uploadingPO ? 'default' : 'pointer', display: 'inline-block' }}
-          >
-            {uploadingPO ? 'Uploading...' : quote.purchaseOrderFileName ? 'Replace Purchase Order' : 'Upload Purchase Order'}
-            <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={handlePurchaseOrderUpload} disabled={uploadingPO} style={{ display: 'none' }} />
-          </label>
-        )}
-      </div>
-
-      {quote.locked && (
-        <div className="cvn-panel" style={{ marginBottom: 20 }}>
-          <span className="cvn-heading">Locked &amp; Finalized</span> - pricing is irrevocable.
-          <div className="form-grid" style={{ marginTop: 10 }}>
-            <div>
-              <div className="muted" style={{ fontSize: 12 }}>
-                Cost Verification Number (CVN)
-              </div>
-              <span className="cvn-number">{quote.finalReferenceNo}</span>
-            </div>
-            <div>
-              <div className="muted" style={{ fontSize: 12 }}>
-                Locked by
-              </div>
-              {quote.lockedBy?.name ?? '-'}
-            </div>
-            <div>
-              <div className="muted" style={{ fontSize: 12 }}>
-                Locked at
-              </div>
-              {quote.lockedAt ? new Date(quote.lockedAt).toLocaleString() : '-'}
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="panel">
-        <div className="form-grid">
-          <div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Customer
-            </div>
-            <strong>{quote.customer?.name}</strong>
-          </div>
-          <div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Payment Terms
-            </div>
-            {quote.paymentTerms || '-'}
-          </div>
-          <div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Freight Terms
-            </div>
-            {freight.termsLabel || quote.freightTerms || '-'}
-            {quote.incoterm && ALLOCATED_INCOTERMS.includes(quote.incoterm) && quote.containerCostTotal != null && (
-              <span className="muted" style={{ marginLeft: 6, fontSize: 12 }}>
-                (container cost {quote.containerCostTotal.toLocaleString()} {quote.currency})
-              </span>
-            )}
-            {!editingShipping && (ownerCanEdit || isSupervisor) && (
-              <button className="btn small" onClick={openShippingEditor} style={{ marginLeft: 6 }}>
-                Edit
-              </button>
-            )}
-          </div>
-          <div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Created by
-            </div>
-            {quote.createdBy?.name}
-          </div>
-        </div>
-
-        {editingShipping && (
-          <div className="form-grid" style={{ marginTop: 10, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <div className="field">
-              <label>Incoterm</label>
-              <select
-                value={shippingForm.incoterm}
-                onChange={(e) => setShippingForm({ ...shippingForm, incoterm: e.target.value as '' | Incoterm })}
-              >
-                <option value="">FOB (default)</option>
-                {ALLOCATED_INCOTERMS.map((it) => (
-                  <option key={it} value={it}>
-                    {INCOTERM_LABELS[it]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>{shippingForm.incoterm === 'DOOR_DELIVERY' ? 'Delivery address' : 'Port of discharge / freight terms'}</label>
-              <input
-                value={shippingForm.freightTerms}
-                onChange={(e) => setShippingForm({ ...shippingForm, freightTerms: e.target.value })}
-              />
-            </div>
-            {shippingForm.incoterm && ALLOCATED_INCOTERMS.includes(shippingForm.incoterm) && (
-              <div className="field">
-                <label>Container cost, total ({quote.currency})</label>
-                <input
-                  type="number"
-                  value={shippingForm.containerCostTotal}
-                  onChange={(e) => setShippingForm({ ...shippingForm, containerCostTotal: e.target.value })}
-                />
-              </div>
-            )}
-            <div className="field" style={{ alignSelf: 'end' }}>
-              <div className="tag-row">
-                <button className="btn small primary" onClick={saveShipping}>
-                  Save
-                </button>
-                <button className="btn small" onClick={() => setEditingShipping(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {revisions.length > 0 && (
-        <div className="panel">
-          <strong>Negotiation / revision history</strong>
-          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            A snapshot of the price is saved automatically each time it changes after the customer has been quoted.
-          </p>
-          <table style={{ marginTop: 8 }}>
-            <thead>
-              <tr>
-                <th>Rev #</th>
-                <th>When</th>
-                <th>By</th>
-                <th>Sets &amp; prices at that point ({currency})</th>
-              </tr>
-            </thead>
-            <tbody>
-              {revisions.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono">{r.revisionNo}</td>
-                  <td>{new Date(r.createdAt).toLocaleString()}</td>
-                  <td>{r.createdBy?.name ?? '-'}</td>
-                  <td>
-                    {r.snapshot.lines
-                      .map((l) => `${l.color} - ${symbol}${(l.ratePerSet?.[currency] ?? 0).toFixed(4)}`)
-                      .join(', ')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {(isSupervisor || isFinanceManager) && (
-        <div className="panel">
-          <div className="tag-row" style={{ justifyContent: 'space-between' }}>
-            <strong>Commercial terms for this quote</strong>
-            {isSupervisor && !showTermsEditor && !pricingLocked && (
-              <button className="btn small" onClick={openTermsEditor}>
-                {[quote.marginPctOverride, quote.commissionPctOverride, quote.wcInterestPctOverride, quote.lcInterestPctOverride].some(
-                  (v) => v != null,
-                )
-                  ? 'Edit overrides'
-                  : 'Override terms'}
-              </button>
-            )}
-          </div>
-
-          {!showTermsEditor && (
-            <div className="form-grid" style={{ marginTop: 10 }}>
-              <div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Margin %
-                </div>
-                {quote.marginPctOverride != null ? (
-                  <>
-                    {(quote.marginPctOverride * 100).toFixed(2)}%{' '}
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      (customer default {(quote.customer.marginPct * 100).toFixed(2)}%)
-                    </span>
-                  </>
-                ) : (
-                  `${(quote.customer.marginPct * 100).toFixed(2)}%`
-                )}
-              </div>
-              <div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Commission %
-                </div>
-                {quote.commissionPctOverride != null ? (
-                  <>
-                    {(quote.commissionPctOverride * 100).toFixed(2)}%{' '}
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      (customer default {(quote.customer.commissionPct * 100).toFixed(2)}%)
-                    </span>
-                  </>
-                ) : (
-                  `${(quote.customer.commissionPct * 100).toFixed(2)}%`
-                )}
-              </div>
-              <div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  WC Interest %
-                </div>
-                {quote.wcInterestPctOverride != null ? (
-                  <>
-                    {(quote.wcInterestPctOverride * 100).toFixed(2)}%{' '}
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      (customer default {(quote.customer.wcInterestPct * 100).toFixed(2)}%)
-                    </span>
-                  </>
-                ) : (
-                  `${(quote.customer.wcInterestPct * 100).toFixed(2)}%`
-                )}
-              </div>
-              <div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  LC Interest %
-                </div>
-                {quote.lcInterestPctOverride != null ? (
-                  <>
-                    {(quote.lcInterestPctOverride * 100).toFixed(2)}%{' '}
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      (customer default {(quote.customer.lcInterestPct * 100).toFixed(2)}%)
-                    </span>
-                  </>
-                ) : (
-                  `${(quote.customer.lcInterestPct * 100).toFixed(2)}%`
-                )}
-              </div>
-            </div>
-          )}
-
-          {showTermsEditor && (
-            <div style={{ marginTop: 10 }}>
-              <div className="form-grid">
-                <div>
-                  <label>Margin % (default {(quote.customer.marginPct * 100).toFixed(2)})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder={(quote.customer.marginPct * 100).toFixed(2)}
-                    value={termsForm.marginPct}
-                    onChange={(e) => setTermsForm((f) => ({ ...f, marginPct: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label>Commission % (default {(quote.customer.commissionPct * 100).toFixed(2)})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder={(quote.customer.commissionPct * 100).toFixed(2)}
-                    value={termsForm.commissionPct}
-                    onChange={(e) => setTermsForm((f) => ({ ...f, commissionPct: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label>WC Interest % (default {(quote.customer.wcInterestPct * 100).toFixed(2)})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder={(quote.customer.wcInterestPct * 100).toFixed(2)}
-                    value={termsForm.wcInterestPct}
-                    onChange={(e) => setTermsForm((f) => ({ ...f, wcInterestPct: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <label>LC Interest % (default {(quote.customer.lcInterestPct * 100).toFixed(2)})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder={(quote.customer.lcInterestPct * 100).toFixed(2)}
-                    value={termsForm.lcInterestPct}
-                    onChange={(e) => setTermsForm((f) => ({ ...f, lcInterestPct: e.target.value }))}
-                  />
-                </div>
-              </div>
-              <div className="tag-row" style={{ marginTop: 10 }}>
-                <button className="btn primary small" onClick={saveTermsOverride}>
-                  Save
-                </button>
-                <button className="btn small" onClick={clearTermsOverride}>
-                  Clear all overrides
-                </button>
-                <button className="btn small" onClick={() => setShowTermsEditor(false)}>
-                  Cancel
-                </button>
-              </div>
-              <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-                Leave a field blank to use the customer's standard value. Saving recalculates every set in this quote.
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {(isSupervisor || isFinanceManager) && pricingHistory.length > 0 && (
-        <div className="panel" style={{ marginBottom: 14 }}>
-          <h4 style={{ margin: '0 0 8px' }}>Customer pricing history</h4>
-          <p className="muted" style={{ fontSize: 12, marginTop: 0, marginBottom: 8 }}>
-            What {quote.customer.name} was previously quoted for the same product(s) - most recent first, up to the
-            last 25 entries.
-          </p>
-          <div className="scroll-box">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Quote No</th>
-                <th>Article</th>
-                <th>Product</th>
-                <th>Item</th>
-                <th>Size (cm)</th>
-                <th>Color</th>
-                <th className="right">Rate/Kg</th>
-                <th className="right">Rate/Pc</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pricingHistory.map((r, i) => {
-                const rowSymbol = CURRENCY_SYMBOL[r.currency] || '';
-                return (
-                  <tr key={i}>
-                    <td className="muted">{new Date(r.date).toLocaleDateString()}</td>
-                    <td className="mono">{r.quoteNo}</td>
-                    <td>{r.articleRef || <span className="muted">-</span>}</td>
-                    <td>{r.productCode}</td>
-                    <td>{r.itemType}</td>
-                    <td>{r.size}</td>
-                    <td>{r.color}</td>
-                    <td className="right mono">{r.ratePerKg != null ? `${rowSymbol}${r.ratePerKg.toFixed(4)}` : '-'}</td>
-                    <td className="right mono">{r.ratePerPiece != null ? `${rowSymbol}${r.ratePerPiece.toFixed(4)}` : '-'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          </div>
-        </div>
-      )}
-
-      {(isSupervisor || isFinanceManager) &&
-        quote.lines.length > 0 &&
-        (() => {
-          const consolidated = consolidatedMargin();
-          if (!consolidated) return null;
-          return (
-            <div className="panel" style={{ marginBottom: 14 }}>
-              <h4 style={{ margin: '0 0 8px' }}>Consolidated margin - whole enquiry</h4>
-              <div className="highlight-stats">
-                <div className="stat-tile">
-                  <div className="stat-label">Blended margin %</div>
-                  <div className="stat-value">{(consolidated.blendedPct * 100).toFixed(2)}%</div>
-                </div>
-                <div className="stat-tile">
-                  <div className="stat-label">Total revenue ({currency})</div>
-                  <div className="stat-value">
-                    {symbol}
-                    {consolidated.totalRevenue.toFixed(2)}
-                  </div>
-                </div>
-                <div className="stat-tile">
-                  <div className="stat-label">Total margin ({currency})</div>
-                  <div className="stat-value">
-                    {symbol}
-                    {consolidated.totalMargin.toFixed(2)}
-                  </div>
-                </div>
-              </div>
-              <p className="muted" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
-                Revenue-weighted across every priced set in this quote, in {currency} - updates immediately after any
-                margin change (e.g. "Match to target price" on one set).
-              </p>
-            </div>
-          );
-        })()}
-
-      {(isSupervisor || isFinanceManager) && quote.lines.length > 0 && (
-        <div className="panel" style={{ marginBottom: 14, overflowX: 'auto' }}>
-          <h4 style={{ margin: '0 0 8px' }}>Quote summary</h4>
-          <table>
-            <thead>
-              <tr>
-                <th>Set #</th>
-                <th>Segment (Quality)</th>
-                <th>Article</th>
-                <th>Item</th>
-                <th>Size (cm)</th>
-                <th className="right">GSM</th>
-                <th className="right">Qty/Set</th>
-                <th className="right">Qty in Pcs</th>
-                <th className="right">Qty in Kg</th>
-                <th className="right">Rate/Kg ({currency})</th>
-                <th className="right">Rate/Pc ({currency})</th>
-                <th className="right">Margin %</th>
-                <th className="right">Total Margin</th>
-              </tr>
-            </thead>
-            <tbody>
-              {quote.lines.flatMap((line, lineIdx) =>
-                line.segments.flatMap((seg) =>
-                  seg.items.map((item, itemIdx) => {
-                    const b: CostingBreakup | null = item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
-                    const qtyPcs = item.qtyPerSet * line.qtySets;
-                    const qtyKgTotal = (item.qtyKg ?? 0) * line.qtySets;
-                    const ratePerKg = b?.ratePerKg?.[currency] ?? null;
-                    const ratePerPiece = b?.ratePerPiece?.[currency] ?? null;
-                    const marginPct = b?.marginPct ?? null;
-                    const totalMargin = ratePerPiece != null && marginPct != null ? ratePerPiece * qtyPcs * marginPct : null;
-                    return (
-                      <tr key={`${line.id}-${seg.id ?? 0}-${itemIdx}`}>
-                        <td>{lineIdx + 1}</td>
-                        <td>
-                          {seg.product?.code}
-                          {seg.product?.name ? ` (${seg.product.name})` : ''}
-                        </td>
-                        <td className="muted">{line.articleRef || '-'}</td>
-                        <td>{item.itemType?.name}</td>
-                        <td className="mono">{sizeLabel(item)}</td>
-                        <td className="right mono">{item.gsm}</td>
-                        <td className="right mono">{item.qtyPerSet}</td>
-                        <td className="right mono">{qtyPcs.toLocaleString()}</td>
-                        <td className="right mono">{qtyKgTotal.toFixed(3)}</td>
-                        <td className="right mono">{ratePerKg != null ? ratePerKg.toFixed(4) : '-'}</td>
-                        <td className="right mono">{ratePerPiece != null ? `${symbol}${ratePerPiece.toFixed(2)}` : '-'}</td>
-                        <td className="right mono">{marginPct != null ? `${(marginPct * 100).toFixed(2)}%` : '-'}</td>
-                        <td className="right mono">{totalMargin != null ? `${symbol}${totalMargin.toFixed(2)}` : '-'}</td>
-                      </tr>
-                    );
-                  }),
-                ),
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {quote.lines.map((line, lineIdx) => {
-        const setRollup: { ratePerSet: Record<string, number> } | null = line.costBreakupJson ? JSON.parse(line.costBreakupJson) : null;
-        const ratePerSet = setRollup?.ratePerSet?.[currency];
-        // Preview of the margin "Match target price" would set - see the endpoint's own
-        // comment in routes/quotes.ts for the derivation.
-        let requiredMarginPct: number | null = null;
-        if (ratePerSet != null && line.targetPrice) {
-          const commission = quote.commissionPctOverride ?? quote.customer.commissionPct;
-          const currentMargin = line.marginPctOverride ?? quote.marginPctOverride ?? quote.customer.marginPct;
-          const c = ratePerSet * (1 - (currentMargin + commission));
-          requiredMarginPct = 1 - commission - c / line.targetPrice;
-        }
-        const isExpanded = expanded[line.id];
-        const isSingle = isSingleLine(line.segments);
-        const singleSeg = isSingle ? line.segments[0] : null;
-        const singleItem = isSingle ? singleSeg!.items[0] : null;
-        const singleLabel = singleSeg?.product?.name || singleSeg?.product?.code || '';
-        const showDetailsButton = !isSingle || isSupervisor || isFinanceManager;
-        // item.qtyKg is "one set's worth" (pieceWeight x qtyPerSet / 1000) - multiplying by
-        // qtySets gives the total weight for the full order quantity.
-        const lineTotalKg = line.segments.reduce(
-          (sum, seg) => sum + seg.items.reduce((s, it) => s + (it.qtyKg ?? 0), 0),
-          0,
-        ) * line.qtySets;
-        // Container freight for one set's worth of pieces (one piece's allocation x how many
-        // pieces of it go into a set) - matches the "Combined price / set" row below.
-        const lineFreightPerSet = freight.applies
-          ? line.segments.reduce((sum, seg) => sum + seg.items.reduce((s, it) => s + freight.perPiece(it.pieceWeightGrams) * it.qtyPerSet, 0), 0)
-          : 0;
-
-        function segmentDetail(seg: (typeof line.segments)[number]) {
-          const segLabel = seg.product?.name || seg.product?.code || `Product ${seg.productId}`;
-          return (
-            <div key={seg.id} style={{ marginBottom: 18, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
-              {!isSingle && (
-                <h4 style={{ margin: '0 0 8px' }}>
-                  Segment: {seg.product?.code} - {segLabel}
-                  {pileYarnCode(seg) && <span className="muted"> - Pile Yarn: {pileYarnCode(seg)}</span>}
-                </h4>
-              )}
-
-              {!isSingle && (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Size (cm)</th>
-                      <th className="right">GSM</th>
-                      <th className="right">Qty/Set</th>
-                      <th className="right">Qty in Kg</th>
-                      <th className="right">Rate/Pc</th>
-                      {freight.applies && <th className="right">Freight/Pc</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {seg.items.map((item) => {
-                      const b: CostingBreakup | null = item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
-                      const totalKg = item.qtyKg != null ? item.qtyKg * line.qtySets : null;
-                      const freightPc = freight.perPiece(item.pieceWeightGrams);
-                      return (
-                        <Fragment key={item.id}>
-                          <tr>
-                            <td>{item.itemType?.name}</td>
-                            <td>{sizeLabel(item)}</td>
-                            <td className="right mono">{item.gsm}</td>
-                            <td className="right mono">{item.qtyPerSet}</td>
-                            <td className="right mono">{totalKg != null ? totalKg.toFixed(2) : '-'}</td>
-                            <td className="right mono">{b?.ratePerPiece?.[currency] != null ? `${symbol}${b.ratePerPiece[currency].toFixed(4)}` : '-'}</td>
-                            {freight.applies && <td className="right mono">{`${symbol}${freightPc.toFixed(4)}`}</td>}
-                          </tr>
-                          {item.packagingCharges.length > 0 && (
-                            <tr>
-                              <td colSpan={freight.applies ? 7 : 6} className="muted" style={{ fontSize: 12 }}>
-                                + Packaging: {item.packagingCharges.map((p) => `${p.description} (₹${p.ratePerPiece}/pc)`).join(', ')}
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-
-              {(isSupervisor || isFinanceManager) && (
-                <>
-                  {seg.items.map((item) => {
-                    const b: CostingBreakup | null = item.costBreakupJson ? JSON.parse(item.costBreakupJson) : null;
-                    if (!b || !('yarnCostPerKg' in b)) return null;
-                    const totalLossPct = b.bomMultiplier ? 1 - 1 / b.bomMultiplier : 0;
-                    return (
-                      <div key={`hl-${item.id}`}>
-                        <div className="highlight-stats">
-                          <div className="stat-tile">
-                            <div className="stat-label">Rate / Kg</div>
-                            <div className="stat-value">
-                              {symbol}
-                              {(b.ratePerKg?.[currency] ?? 0).toFixed(2)}
-                            </div>
-                          </div>
-                          <div className="stat-tile">
-                            <div className="stat-label">Margin %</div>
-                            <div className="stat-value">{((b.marginPct ?? 0) * 100).toFixed(2)}%</div>
-                          </div>
-                          <div className="stat-tile">
-                            <div className="stat-label">Margin % incl. DBK+ROSCTL/RODEP</div>
-                            <div className="stat-value">{((b.effectiveMarginPctInclDbk ?? b.marginPct ?? 0) * 100).toFixed(2)}%</div>
-                          </div>
-                          <div className="stat-tile">
-                            <div className="stat-label">
-                              {segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Purchased material / kg' : 'Total BOM (yarn cost/kg)'}
-                            </div>
-                            <div className="stat-value">₹{b.yarnCostPerKg.toFixed(2)}</div>
-                          </div>
-                          <div className="stat-tile">
-                            <div className="stat-label">Total Loss %</div>
-                            <div className="stat-value">{(totalLossPct * 100).toFixed(2)}%</div>
-                          </div>
-                          <div className="stat-tile">
-                            <div className="stat-label">Total Profit / pc ({currency})</div>
-                            <div className="stat-value">
-                              {symbol}
-                              {(b.profitInclDbk?.[currency] ?? 0).toFixed(4)}
-                            </div>
-                          </div>
-                        </div>
-                        <table className="breakup-table" key={`bk-${item.id}`} style={{ marginTop: 8 }}>
-                        <thead>
-                          <tr>
-                            <th>{item.itemType?.name} - cost stack (per kg, INR)</th>
-                            <th>Value</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {breakupRowsFor(segmentSourcing(seg)).map((r) => (
-                            <tr key={r.key}>
-                              <td>{r.label}</td>
-                              <td className="mono">₹{Number(b[r.key]).toFixed(4)}</td>
-                            </tr>
-                          ))}
-                          {b.hsnCode && (
-                            <tr>
-                              <td>HSN Code (DBK+ROSCTL/RODEP)</td>
-                              <td className="mono">
-                                {b.hsnCode} ({((b.totalIncentivePct ?? 0) * 100).toFixed(2)}%)
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                      </div>
-                    );
-                  })}
-
-                  <div style={{ marginTop: 10 }}>
-                    <h4 style={{ margin: '0 0 8px' }}>
-                      {segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Purchased material (price used)' : 'Yarn recipe (raw material price used)'}
-                    </h4>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Slot</th>
-                          <th>Material</th>
-                          <th className="right">{segmentSourcing(seg) && segmentSourcing(seg) !== 'MANUFACTURED' ? 'Share %' : 'Mixing %'}</th>
-                          <th className="right">Current Price (₹/kg)</th>
-                          <th className="right">Override</th>
-                          <th></th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(seg.greigePricePerKg != null || seg.greigeBought) && (
-                          <tr>
-                            <td>Greige fabric</td>
-                            <td>Bought greige (the yarn recipe is kept, not used)</td>
-                            <td className="right mono">100</td>
-                            <td className="right mono">{seg.greigePricePerKg != null ? `₹${seg.greigePricePerKg}` : '-'}</td>
-                            <td className="right mono">-</td>
-                            <td></td>
-                          </tr>
-                        )}
-                        {!(seg.greigePricePerKg != null || seg.greigeBought) && seg.yarnComponents.map((c) => {
-                          const ov = seg.materialOverrides?.find((o) => o.rawMaterialId === c.rawMaterialId);
-                          const masterRate = rawMaterials.find((m) => m.id === c.rawMaterialId)?.currentRate?.pricePerKg ?? null;
-                          const effectivePrice = ov?.overridePricePerKg ?? masterRate;
-                          return (
-                            <tr key={c.id}>
-                              <td>{c.slot}</td>
-                              <td>{c.rawMaterial?.code}</td>
-                              <td className="right mono">{c.mixingPct}</td>
-                              <td className="right mono">{effectivePrice != null ? `₹${effectivePrice}` : '-'}</td>
-                              <td className="right mono">{ov ? `₹${ov.overridePricePerKg} (${ov.reason || 'override'})` : '-'}</td>
-                              <td className="right">
-                                {isSupervisor && !pricingLocked && (
-                                  <button
-                                    className="btn small"
-                                    onClick={() => {
-                                      setOverrideForSegment(seg.id!);
-                                      setOverrideMaterialId(c.rawMaterialId);
-                                      setOverridePrice(String(ov?.overridePricePerKg ?? masterRate ?? ''));
-                                    }}
-                                  >
-                                    Override price
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-
-                    {overrideForSegment === seg.id && (
-                      <div className="panel" style={{ marginTop: 10, background: 'var(--blue-light)' }}>
-                        <div className="form-grid">
-                          <div className="field">
-                            <label>Override price / kg (₹)</label>
-                            <input type="number" value={overridePrice} onChange={(e) => setOverridePrice(e.target.value)} />
-                          </div>
-                          <div className="field">
-                            <label>Reason (notified to Purchase)</label>
-                            <input value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="e.g. bulk deal for this order" />
-                          </div>
-                        </div>
-                        <div className="modal-actions">
-                          <button className="btn" onClick={() => setOverrideForSegment(null)}>
-                            Cancel
-                          </button>
-                          <button className="btn primary" onClick={() => submitOverride(seg.id!)}>
-                            Apply override
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          );
-        }
-
-        return (
-          <div className="line-card" key={line.id}>
-            <div className="line-head">
-              <div>
-                <strong>Set #{lineIdx + 1}</strong>
-                {isSingle ? (
-                  <>
-                    {' '}
-                    - {singleSeg!.product?.code}
-                    {singleLabel ? ` (${singleLabel})` : ''} - {singleItem!.itemType?.name} - {line.color} - {sizeLabel(singleItem!)}, GSM{' '}
-                    {singleItem!.gsm}
-                    {pileYarnCode(singleSeg!) && ` - Pile Yarn: ${pileYarnCode(singleSeg!)}`} - Qty {line.qtySets.toLocaleString()} pcs (
-                    {lineTotalKg.toFixed(2)} kg)
-                    {line.articleRef && ` - Article Ref#: ${line.articleRef}`}
-                  </>
-                ) : (
-                  <>
-                    {' '}
-                    - Color: {line.color} - {line.qtySets.toLocaleString()} set(s) ordered
-                    {line.articleRef && ` - Article Ref#: ${line.articleRef}`}
-                    <span className="muted"> ({line.segments.length} segments, bundled)</span>
-                  </>
-                )}
-                {isSingle && singleItem!.packagingCharges.length > 0 && (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    + Packaging: {singleItem!.packagingCharges.map((p) => `${p.description} (₹${p.ratePerPiece}/pc)`).join(', ')}
-                  </div>
-                )}
-              </div>
-              <div className="tag-row">
-                {line.segments.some((sg) => sg.greigePricePerKg != null || sg.greigeBought) && (
-                  <span className="tag" style={{ background: 'var(--warning-bg)' }} title="This set is costed as bought fabric, not woven in-house">
-                    Greige bought
-                    {(isSupervisor || isFinanceManager) && line.segments.find((sg) => sg.greigePricePerKg != null) ? ` @ ₹${line.segments.find((sg) => sg.greigePricePerKg != null)!.greigePricePerKg}/kg` : ''}
-                  </span>
-                )}
-                {(isSupervisor || isFinanceManager) && (
-                  <button
-                    className={`btn small ${greigeOpenLineId === line.id ? 'primary' : ''}`}
-                    onClick={() => setGreigeOpenLineId(greigeOpenLineId === line.id ? null : line.id)}
-                    title="Compare making this in-house with buying the greige fabric outside - at the price you quoted"
-                  >
-                    Buy greige?
-                  </button>
-                )}
-                {showDetailsButton && (
-                  <button className="btn small" onClick={() => setExpanded((e) => ({ ...e, [line.id]: !e[line.id] }))}>
-                    {isExpanded ? 'Hide' : 'Show'} details
-                  </button>
-                )}
-                {canEditLines && (
-                  <>
-                    <button className="btn small" onClick={() => saveLineAsTemplate(line.id)} title="Save this set's recipe for repeat orders from this customer">
-                      Save as template
-                    </button>
-                    <button
-                      className="btn small"
-                      onClick={() => startNewArticleFrom(line, lineIdx)}
-                      title="Start another article - its own Article Ref#, target price and template - using this set's product, yarn mix and sizes"
-                    >
-                      New article (same yarn mix)
-                    </button>
-                    <button className="btn small" onClick={() => startEditSet(line)}>
-                      Edit
-                    </button>
-                    <button className="btn small danger" onClick={() => removeLine(line.id)}>
-                      Remove
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <table>
-              <thead>
-                <tr>
-                  <th></th>
-                  <th className="right">{currency}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>{isSingle ? 'Rate / Piece' : 'Combined price / set'}</td>
-                  <td className="right mono">{ratePerSet != null ? `${symbol}${ratePerSet.toFixed(4)}` : '-'}</td>
-                </tr>
-                {freight.applies && (
-                  <tr>
-                    <td className="muted">+ Freight ({INCOTERM_LABELS[quote.incoterm as Incoterm]})</td>
-                    <td className="right mono muted">{`${symbol}${lineFreightPerSet.toFixed(4)}`}</td>
-                  </tr>
-                )}
-                <tr>
-                  <td>
-                    Total for {line.qtySets.toLocaleString()} {isSingle ? 'pcs' : 'set(s)'}
-                    <span className="muted"> ({lineTotalKg.toFixed(2)} kg)</span>
-                  </td>
-                  <td className="right mono">
-                    {ratePerSet != null ? `${symbol}${((ratePerSet + lineFreightPerSet) * line.qtySets).toFixed(2)}` : '-'}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-
-            {(isSupervisor || isFinanceManager) && (
-              <div style={{ marginTop: 8 }}>
-                <div className="tag-row" style={{ alignItems: 'center' }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    Margin for this set:{' '}
-                    {line.marginPctOverride != null ? (
-                      <strong>{(line.marginPctOverride * 100).toFixed(2)}% (override)</strong>
-                    ) : (
-                      'using quote/customer default'
-                    )}
-                  </span>
-                  {isSupervisor && !pricingLocked && editMarginForLine !== line.id && (
-                    <button
-                      className="btn small"
-                      onClick={() => {
-                        setEditMarginForLine(line.id);
-                        setMarginInputPct(line.marginPctOverride != null ? String(line.marginPctOverride * 100) : '');
-                      }}
-                    >
-                      Set margin %
-                    </button>
-                  )}
-                  {isSupervisor && !pricingLocked && line.marginPctOverride != null && (
-                    <button className="btn small" onClick={() => clearLineMarginOverride(line.id)}>
-                      Clear override
-                    </button>
-                  )}
-                </div>
-                {editMarginForLine === line.id && (
-                  <div className="tag-row" style={{ marginTop: 6 }}>
-                    <input
-                      type="number"
-                      step="0.01"
-                      style={{ maxWidth: 120 }}
-                      value={marginInputPct}
-                      onChange={(e) => setMarginInputPct(e.target.value)}
-                      placeholder="Margin %"
-                    />
-                    <button className="btn primary small" onClick={() => applyLineMarginOverride(line.id)}>
-                      Apply
-                    </button>
-                    <button className="btn small" onClick={() => setEditMarginForLine(null)}>
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {(isSupervisor || isFinanceManager) && line.targetPrice != null && (
-              <div style={{ marginTop: 8 }}>
-                <table>
-                  <tbody>
-                    <tr>
-                      <td>Target price</td>
-                      <td className="right mono">
-                        {symbol}
-                        {line.targetPrice.toFixed(4)}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>Difference to target</td>
-                      <td className="right mono">
-                        {ratePerSet != null ? `${symbol}${(ratePerSet - line.targetPrice).toFixed(4)}` : '-'}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>Margin needed to hit target</td>
-                      <td className="right mono">{requiredMarginPct != null ? `${(requiredMarginPct * 100).toFixed(2)}%` : '-'}</td>
-                    </tr>
-                  </tbody>
-                </table>
-                {isSupervisor && !pricingLocked && (
-                  <div className="tag-row" style={{ marginTop: 6 }}>
-                    <button className="btn small" onClick={() => matchTargetPrice(line.id)}>
-                      Match target price
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {greigeOpenLineId === line.id && (isSupervisor || isFinanceManager) && (
-              <GreigeScenarioPanel quoteId={quote.id} quoteNo={quote.quoteNo} line={line} canApply={isSupervisor && !pricingLocked} onClose={() => setGreigeOpenLineId(null)} onChanged={load} />
-            )}
-
-            {isExpanded && <div style={{ marginTop: 14 }}>{line.segments.map(segmentDetail)}</div>}
-          </div>
-        );
-      })}
-
-      {quote.lines.length === 0 && <p className="muted">No lines yet.</p>}
-
-      {canEditLines && !showForm && (
-        <div className="tag-row">
-          <button className="btn primary" onClick={startNewSet}>
-            + Add set
-          </button>
-          <button className="btn" onClick={() => setShowAiExtractForNewSet(true)}>
-            ✨ AI-fill new set
-          </button>
-          {templateGroups.length > 0 && (
-            <SearchableSelect<number>
-              value={selectedGroupId === '' ? '' : Number(selectedGroupId)}
-              disabled={applyingGroup}
-              onChange={(v) => {
-                if (v !== '') applyTemplateGroup(v);
-              }}
-              options={templateGroups.map((g) => ({ value: g.id, label: `${g.name} (${g.setCount} set${g.setCount === 1 ? '' : 's'})` }))}
-              placeholder={applyingGroup ? 'Applying recipe...' : 'Apply saved recipe (whole quote)...'}
-              style={{ minWidth: 260 }}
-            />
-          )}
-        </div>
-      )}
-
-      {canEditLines && showForm && (
-        <div className="panel" id="set-form">
-          <h3 style={{ marginTop: 0 }}>{editingLineId ? 'Edit set' : newArticleFromSetNo ? 'New article' : 'New set'}</h3>
-          {newArticleFromSetNo != null && (
-            <Alert type="success">
-              New article started from Set #{newArticleFromSetNo}: its product, yarn mix and sizes are carried over. Enter
-              this article's own Article Ref#, color, quantity and target price below. It is saved as a separate set.
-            </Alert>
-          )}
-
-          {aiHints && (
-            <Alert type="success">
-              AI pre-filled this set from your upload - please review the fields below (unmatched ones show the
-              AI's raw guess) before saving.
-              {aiHints.warnings.length > 0 && (
-                <ul style={{ margin: '6px 0 0 18px' }}>
-                  {aiHints.warnings.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              )}
-            </Alert>
-          )}
-
-          {!editingLineId && templates.length > 0 && (
-            <div className="field" style={{ maxWidth: 360, marginBottom: 12 }}>
-              <label>Load from template (this customer's saved recipes)</label>
-              <SearchableSelect<number>
-                value={selectedTemplateId === '' ? '' : Number(selectedTemplateId)}
-                onChange={(v) => (v !== '' ? loadTemplate(v) : setSelectedTemplateId(''))}
-                options={templates.map((t) => ({ value: t.id, label: t.name }))}
-                placeholder="Start from scratch..."
-              />
-            </div>
-          )}
-
-          <div className="tag-row" style={{ marginBottom: 10 }}>
-            <button className={`btn small ${mode === 'single' ? 'primary' : ''}`} onClick={toSingleMode} disabled={!canUseSingleMode(form)}>
-              Single Product
-            </button>
-            <button className={`btn small ${mode === 'bundle' ? 'primary' : ''}`} onClick={() => setMode('bundle')}>
-              Set / Bundle
-            </button>
-            {!canUseSingleMode(form) && mode === 'bundle' && (
-              <span className="muted" style={{ fontSize: 12 }}>
-                Remove extra segments/items to switch back to Single Product.
-              </span>
-            )}
-          </div>
-          {mode === 'bundle' && (
-            <p className="muted" style={{ marginTop: -6 }}>
-              For a bundled gift set (e.g. a bath towel + hand towel sold together at one combined price), add more
-              than one segment below - each segment is one yarn quality, and can itself include more than one sized
-              item sharing that yarn.
-            </p>
-          )}
-
-          <div className="form-grid">
-            <div className="field">
-              <label>Color</label>
-              <SearchableSelect<string>
-                value={form.color}
-                onChange={(v) => setForm({ ...form, color: v === '' ? '' : v })}
-                options={colors.map((c) => ({ value: c.color, label: c.color }))}
-                allowFreeText
-                placeholder="Type or pick a color..."
-              />
-              <FieldError show={attemptedSubmit && !form.color} message="Color is required." />
-            </div>
-            <div className="field">
-              <label>Article Ref#</label>
-              <input value={form.articleRef} onChange={(e) => setForm({ ...form, articleRef: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>{mode === 'single' ? 'Qty (pcs)' : 'Sets ordered'}</label>
-              <input type="number" value={form.qtySets} onChange={(e) => setForm({ ...form, qtySets: e.target.value })} />
-              <FieldError show={attemptedSubmit && !form.qtySets} message="Quantity is required." />
-            </div>
-            <div className="field">
-              <label>Target price (optional)</label>
-              <input type="number" value={form.targetPrice} onChange={(e) => setForm({ ...form, targetPrice: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>Save as template (optional)</label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 400, fontSize: 13, color: 'var(--text)' }}>
-                <input
-                  type="checkbox"
-                  checked={alsoSaveTemplate}
-                  onChange={(e) => {
-                    setAlsoSaveTemplate(e.target.checked);
-                    if (e.target.checked && !templateName.trim()) {
-                      const firstCode = products.find((p) => p.id === form.segments[0]?.productId)?.code;
-                      setTemplateName(form.articleRef.trim() || [firstCode, form.color].filter(Boolean).join(' - '));
-                    }
-                  }}
-                />
-                Also save for repeat orders
-              </label>
-              {alsoSaveTemplate && (
-                <input placeholder="Template name" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
-              )}
-              <FieldError show={attemptedSubmit && alsoSaveTemplate && !templateName.trim()} message="Enter a template name." />
-            </div>
-          </div>
-
-          {form.segments.map((seg, segIdx) => (
-            <div key={segIdx} className="panel" style={{ marginTop: 14, background: 'var(--bg)' }}>
-              {mode === 'bundle' && (
-                <div className="toolbar">
-                  <h4 style={{ margin: 0 }}>
-                    Segment {segIdx + 1}{' '}
-                    <span className={Math.abs(segmentMixingTotal(seg) - 100) > 0.5 ? 'badge rejected' : 'badge approved'}>
-                      mixing {segmentMixingTotal(seg).toFixed(1)}%
-                    </span>
-                  </h4>
-                  <div className="tag-row">
-                    <button
-                      className="btn small"
-                      onClick={() => duplicateSegment(segIdx)}
-                      title="Add another product/size priced off this exact same yarn mix, without re-entering the recipe"
-                    >
-                      Duplicate (same yarn mix)
-                    </button>
-                    {form.segments.length > 1 && (
-                      <button className="btn small danger" onClick={() => removeSegment(segIdx)}>
-                        Remove segment
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="field" style={{ maxWidth: 320 }}>
-                <label>Product (quality)</label>
-                <SearchableSelect
-                  value={seg.productId}
-                  onChange={(v) => setSegmentProduct(segIdx, Number(v))}
-                  options={products.map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
-                  recentValues={recentProducts}
-                />
-                {aiHint(aiHints?.segments[segIdx]?.product) && (
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    {aiHint(aiHints?.segments[segIdx]?.product)}
-                  </span>
-                )}
-                <FieldError show={attemptedSubmit && !seg.productId} message="Pick a product." />
-                <button type="button" className="btn small" style={{ marginTop: 6, alignSelf: 'flex-start' }} onClick={() => setDesignPickerSeg(segIdx)} title="Choose a design from the product library to fill in the product, item type and size">
-                  Pick from library...
-                </button>
-              </div>
-
-              {mode === 'bundle' || showYarnEditorSingle ? (
-                <div style={{ marginTop: 10 }}>
-                  <div className="toolbar">
-                    <strong style={{ fontSize: 13 }}>{productSourcing(seg.productId) === 'MANUFACTURED' ? 'Yarn recipe' : 'Purchased material'}</strong>
-                    {(() => {
-                      const saved = editingLineId ? quote?.lines.find((l) => l.id === editingLineId)?.segments[segIdx] : undefined;
-                      return saved && (saved.greigePricePerKg != null || saved.greigeBought) ? (
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          This product is costed as bought greige - the recipe is kept but not used until it is switched back (Buy greige? on the set).
-                        </span>
-                      ) : null;
-                    })()}
-                    <div className="tag-row">
-                      <button className="btn small" onClick={() => addYarnRow(segIdx)}>
-                        + Add slot
-                      </button>
-                      {mode === 'single' && (
-                        <button className="btn small" onClick={() => setShowYarnEditorSingle(false)}>
-                          Hide
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Slot</th>
-                        <th>Raw material</th>
-                        <th className="right">Mixing %</th>
-                        {products.find((p) => p.id === seg.productId)?.colorMethod === 'YARN_DYED' && (
-                          <>
-                            <th className="right">Dyeing cost/kg (₹)</th>
-                            <th>Dye variant / shade</th>
-                          </>
-                        )}
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {seg.yarnComponents.map((row, rowIdx) => {
-                        const isYarnDyed = products.find((p) => p.id === seg.productId)?.colorMethod === 'YARN_DYED';
-                        const groupSize = yarnSlotRowCount(seg, row.slot);
-                        return (
-                          <tr key={rowIdx}>
-                            <td>
-                              <input value={row.slot} onChange={(e) => updateYarnRow(segIdx, rowIdx, { slot: e.target.value })} style={{ width: 100 }} />
-                            </td>
-                            <td>
-                              <SearchableSelect
-                                value={row.rawMaterialId}
-                                onChange={(v) => updateYarnRow(segIdx, rowIdx, { rawMaterialId: v === '' ? '' : Number(v) })}
-                                options={rawMaterials.map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
-                                recentValues={recentRawMaterials}
-                                style={{ minWidth: 140 }}
-                              />
-                              {aiHint(aiHints?.segments[segIdx]?.yarnComponents[rowIdx]?.rawMaterial) && (
-                                <div className="muted" style={{ fontSize: 11 }}>
-                                  {aiHint(aiHints?.segments[segIdx]?.yarnComponents[rowIdx]?.rawMaterial)}
-                                </div>
-                              )}
-                              <FieldError show={attemptedSubmit && !row.rawMaterialId} message="Pick a raw material." />
-                            </td>
-                            <td className="right">
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={row.mixingPct}
-                                onChange={(e) => updateYarnRow(segIdx, rowIdx, { mixingPct: Number(e.target.value) })}
-                                style={{ width: 70, textAlign: 'right' }}
-                              />
-                              {groupSize > 1 && isLastRowOfSlot(seg, rowIdx) && (
-                                <div className="muted" style={{ fontSize: 11 }}>
-                                  "{row.slot}" total: {yarnSlotTotal(seg, row.slot).toFixed(1)}%
-                                </div>
-                              )}
-                            </td>
-                            {isYarnDyed && (
-                              <>
-                                <td className="right">
-                                  <input
-                                    type="number"
-                                    step="0.1"
-                                    value={row.dyeingCostPerKg}
-                                    onChange={(e) => updateYarnRow(segIdx, rowIdx, { dyeingCostPerKg: Number(e.target.value) })}
-                                    style={{ width: 90, textAlign: 'right' }}
-                                  />
-                                </td>
-                                <td>
-                                  <input
-                                    value={row.dyeVariant}
-                                    onChange={(e) => updateYarnRow(segIdx, rowIdx, { dyeVariant: e.target.value })}
-                                    placeholder={row.dyeingCostPerKg ? 'e.g. VAT Dark' : 'White / Undyed'}
-                                    style={{ width: 120 }}
-                                  />
-                                </td>
-                              </>
-                            )}
-                            <td>
-                              <div className="tag-row">
-                                {isYarnDyed && (
-                                  <button className="btn small" title="Split this slot into another dye variant" onClick={() => addYarnVariant(segIdx, rowIdx)}>
-                                    + Variant
-                                  </button>
-                                )}
-                                <button className="btn small danger" onClick={() => removeYarnRow(segIdx, rowIdx)}>
-                                  Remove
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ marginTop: 10 }}>
-                  <button className="btn small" onClick={() => setShowYarnEditorSingle(true)}>
-                    {productSourcing(seg.productId) === 'MANUFACTURED' ? 'Edit yarn recipe (advanced)' : 'Edit purchased material (advanced)'}
-                  </button>
-                </div>
-              )}
-
-              {mode === 'bundle' && (
-                <div style={{ marginTop: 14 }}>
-                  <div className="toolbar">
-                    <strong style={{ fontSize: 13 }}>
-                      {productSourcing(seg.productId) === 'MANUFACTURED' ? "Items (from this segment's yarn)" : 'Items (from this purchased material)'}
-                    </strong>
-                    <button className="btn small" onClick={() => addItem(segIdx)}>
-                      + Add item
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div style={mode === 'single' ? { marginTop: 14 } : undefined}>
-                {seg.items.map((item, itemIdx) => (
-                  <div key={itemIdx} className="panel" style={{ marginTop: 8 }}>
-                    <div className="form-grid">
-                      <div className="field">
-                        <label>Item Type</label>
-                        <SearchableSelect<number>
-                          value={item.itemTypeId}
-                          onChange={(v) => updateItem(segIdx, itemIdx, { itemTypeId: v })}
-                          options={itemTypes.map((it) => ({ value: it.id, label: it.name }))}
-                        />
-                        {aiHint(aiHints?.segments[segIdx]?.items[itemIdx]?.itemType) && (
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            {aiHint(aiHints?.segments[segIdx]?.items[itemIdx]?.itemType)}
-                          </span>
-                        )}
-                        <FieldError show={attemptedSubmit && !item.itemTypeId} message="Pick an item type." />
-                      </div>
-                      {itemTypes.find((t) => t.id === item.itemTypeId)?.sizingMethod === 'FABRIC_CONSUMPTION' ? (
-                        <div className="field">
-                          <label>Fabric consumption (sqm/pc)</label>
-                          <input
-                            type="number"
-                            value={item.fabricConsumptionSqm}
-                            onChange={(e) => updateItem(segIdx, itemIdx, { fabricConsumptionSqm: e.target.value })}
-                          />
-                          <FieldError show={attemptedSubmit && !item.fabricConsumptionSqm} message="Fabric consumption is required." />
-                        </div>
-                      ) : (
-                        <>
-                          <div className="field">
-                            <label>Width (cm)</label>
-                            <input type="number" value={item.widthCm} onChange={(e) => updateItem(segIdx, itemIdx, { widthCm: e.target.value })} />
-                            <FieldError show={attemptedSubmit && !item.widthCm} message="Width is required." />
-                          </div>
-                          <div className="field">
-                            <label>Length (cm)</label>
-                            <input type="number" value={item.lengthCm} onChange={(e) => updateItem(segIdx, itemIdx, { lengthCm: e.target.value })} />
-                            <FieldError show={attemptedSubmit && !item.lengthCm} message="Length is required." />
-                          </div>
-                        </>
-                      )}
-                      <div className="field">
-                        <label>GSM</label>
-                        <input type="number" value={item.gsm} onChange={(e) => updateItem(segIdx, itemIdx, { gsm: e.target.value })} />
-                        <FieldError show={attemptedSubmit && !item.gsm} message="GSM is required." />
-                      </div>
-                      <div className="field">
-                        <label>HSN Code (Duty Drawback)</label>
-                        <SearchableSelect
-                          value={item.hsnCodeId}
-                          onChange={(v) => updateItem(segIdx, itemIdx, { hsnCodeId: v === '' ? '' : Number(v) })}
-                          options={hsnCodes.map((h) => ({ value: h.id, label: h.hsCode, sublabel: h.description }))}
-                          recentValues={recentHsnCodes}
-                          placeholder="None"
-                        />
-                        {aiHint(aiHints?.segments[segIdx]?.items[itemIdx]?.hsnCode) && (
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            {aiHint(aiHints?.segments[segIdx]?.items[itemIdx]?.hsnCode)}
-                          </span>
-                        )}
-                      </div>
-                      {mode === 'bundle' && (
-                        <div className="field">
-                          <label>Qty / Set</label>
-                          <input type="number" value={item.qtyPerSet} onChange={(e) => updateItem(segIdx, itemIdx, { qtyPerSet: e.target.value })} />
-                          <FieldError show={attemptedSubmit && !item.qtyPerSet} message="Quantity is required." />
-                        </div>
-                      )}
-                      {mode === 'bundle' && (
-                        <div className="field" style={{ justifyContent: 'flex-end' }}>
-                          <label>&nbsp;</label>
-                          <div className="tag-row">
-                            <button className="btn small" title="Clone this item as a new row" onClick={() => duplicateItem(segIdx, itemIdx)}>
-                              Duplicate
-                            </button>
-                            {seg.items.length > 1 && (
-                              <button className="btn small danger" onClick={() => removeItem(segIdx, itemIdx)}>
-                                Remove item
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Bought packed and resold as-is: pricing drops any packaging charge for these
-                        (sourcing.ts), so don't offer a field that would silently not count. */}
-                    {productSourcing(seg.productId) !== 'TRADED_FINISHED' && (
-                    <div style={{ marginTop: 8 }}>
-                      <div className="toolbar">
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          Additional packaging charges (₹/pc)
-                        </span>
-                        <button className="btn small" onClick={() => addPackagingCharge(segIdx, itemIdx)}>
-                          + Add charge
-                        </button>
-                      </div>
-                      {item.packagingCharges.map((charge, chargeIdx) => (
-                        <div key={chargeIdx} className="tag-row" style={{ marginTop: 4 }}>
-                          <input
-                            placeholder="Description, e.g. gift box"
-                            value={charge.description}
-                            onChange={(e) => updatePackagingCharge(segIdx, itemIdx, chargeIdx, { description: e.target.value })}
-                            style={{ flex: 1 }}
-                          />
-                          <input
-                            type="number"
-                            placeholder="Rate/pc"
-                            value={charge.ratePerPiece}
-                            onChange={(e) => updatePackagingCharge(segIdx, itemIdx, chargeIdx, { ratePerPiece: e.target.value })}
-                            style={{ width: 90 }}
-                          />
-                          <button className="btn small danger" onClick={() => removePackagingCharge(segIdx, itemIdx, chargeIdx)}>
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-              {mode === 'single' && (
-                <div style={{ marginTop: 10 }}>
-                  <button
-                    className="btn small"
-                    title="Adds another item row with this same product/yarn recipe, for a second size sold alongside this one"
-                    onClick={() => addSizeFromSingle(segIdx)}
-                  >
-                    {productSourcing(seg.productId) === 'MANUFACTURED'
-                      ? '+ Add another size (same product & yarn mix)'
-                      : '+ Add another size (same product)'}
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-
-          {mode === 'bundle' && (
-            <div className="tag-row" style={{ marginTop: 14 }}>
-              <button className="btn" onClick={addSegment}>
-                + Add segment (bundle in another item)
-              </button>
-            </div>
-          )}
-
-          <div className="tag-row" style={{ marginTop: 14 }}>
-            <button className="btn" onClick={cancelForm}>
-              Cancel
-            </button>
-            <button
-              className="btn primary"
-              onClick={() => {
-                if (!formIsValid()) {
-                  setAttemptedSubmit(true);
-                  return;
-                }
-                submitSet();
-              }}
-            >
-              {editingLineId ? 'Save set' : 'Add set'}
-            </button>
-          </div>
-        </div>
+        </>
       )}
 
       {designPickerSeg !== null && (
@@ -3123,7 +2704,6 @@ export function QuoteDetailPage() {
           }}
         />
       )}
-
       {showAiExtractForNewSet && (
         <AiExtractModal
           quoteId={quote.id}
@@ -3134,7 +2714,6 @@ export function QuoteDetailPage() {
           }}
         />
       )}
-
       {confirmDialog && (
         <Modal title={confirmDialog.title ?? 'Please confirm'} onClose={() => setConfirmDialog(null)}>
           <p style={{ marginTop: 0 }}>{confirmDialog.message}</p>

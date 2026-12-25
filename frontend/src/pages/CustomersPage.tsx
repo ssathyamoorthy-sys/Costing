@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type { Currency, Customer, Region } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -7,7 +7,12 @@ import { Modal } from '../components/Modal';
 import { ImportExportBar } from '../components/ImportExportBar';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { SearchableSelect } from '../components/SearchableSelect';
+import { pct, toPercentInput } from '../lib/format';
 import { COUNTRIES } from '../countries';
+import { Field } from '../components/Field';
+import { NumberInput } from '../components/NumberInput';
 
 const REGIONS: Region[] = ['Asia', 'Europe', 'UK', 'US', 'Oceania', 'Far East', 'Domestic (India)'];
 const CURRENCIES: Currency[] = ['INR', 'USD', 'GBP', 'EUR'];
@@ -34,9 +39,10 @@ export function CustomersPage() {
   const [form, setForm] = useState(empty);
   const [showForm, setShowForm] = useState(false);
   const [filterText, setFilterText] = useState('');
+  const saving = useAction();
 
   function load() {
-    api.get<Customer[]>('/customers').then(setItems).catch((e) => setError(e.message));
+    api.get<Customer[]>('/customers').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
 
@@ -54,11 +60,13 @@ export function CustomersPage() {
   });
 
   function openNew() {
+    saving.setError(null);
     setEditing(null);
     setForm(empty);
     setShowForm(true);
   }
   function openEdit(c: Customer) {
+    saving.setError(null);
     setEditing(c);
     setForm({
       name: c.name,
@@ -67,15 +75,15 @@ export function CustomersPage() {
       currency: c.currency,
       paymentTerms: c.paymentTerms || '',
       freightTerms: c.freightTerms || '',
-      wcInterestPct: c.wcInterestPct * 100,
-      lcInterestPct: c.lcInterestPct * 100,
-      marginPct: c.marginPct * 100,
-      commissionPct: c.commissionPct * 100,
+      wcInterestPct: toPercentInput(c.wcInterestPct),
+      lcInterestPct: toPercentInput(c.lcInterestPct),
+      marginPct: toPercentInput(c.marginPct),
+      commissionPct: toPercentInput(c.commissionPct),
     });
     setShowForm(true);
   }
 
-  async function save() {
+  function save() {
     const payload = {
       name: form.name,
       region: form.region,
@@ -88,20 +96,18 @@ export function CustomersPage() {
       marginPct: form.marginPct / 100,
       commissionPct: form.commissionPct / 100,
     };
-    try {
+    saving.run(async () => {
       if (editing) await api.put(`/customers/${editing.id}`, payload);
       else await api.post('/customers', payload);
       setShowForm(false);
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
   return (
     <div>
       <div className="toolbar">
-        <h2>Customer Based Mapping</h2>
+        <h2>Customers</h2>
         {canEdit && (
           <button className="btn primary" onClick={openNew}>
             + Add customer
@@ -115,10 +121,9 @@ export function CustomersPage() {
         importUrl="/customers/import"
         canEdit={canEdit}
         onImported={load}
-      />
-      <div className="tag-row" style={{ marginBottom: 14 }}>
-        <input placeholder="Filter by name or country..." value={filterText} onChange={(e) => setFilterText(e.target.value)} style={{ minWidth: 260 }} />
-      </div>
+      >
+        <input type="search" placeholder="Name or country" aria-label="Search customers" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
+      </ImportExportBar>
       <div className="panel">
         <table>
           <thead>
@@ -127,28 +132,30 @@ export function CustomersPage() {
               <SortableTh label="Region" sortKey="region" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Countries</th>
               <SortableTh label="Currency" sortKey="currency" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <th>Payment Terms</th>
-              <th>Freight Terms</th>
-              <th className="right">W.C. Int %</th>
-              <th className="right">LC Int %</th>
-              <SortableTh label="Margin %" sortKey="marginPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Commission %" sortKey="commissionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <th>Payment terms</th>
+              <th>Freight terms</th>
+              <th className="right">Working capital interest</th>
+              <th className="right">LC interest</th>
+              <SortableTh label="Margin" sortKey="marginPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Commission" sortKey="commissionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               {canEdit && <th />}
             </tr>
           </thead>
           <tbody>
             {sorted.map((c) => (
               <tr key={c.id}>
-                <td>{c.name}</td>
+                <td>
+                  <strong>{c.name}</strong>
+                </td>
                 <td className="muted">{c.region}</td>
                 <td className="muted">{c.countries?.split(',').join(', ')}</td>
                 <td className="muted">{c.region === 'Domestic (India)' ? 'INR' : c.currency}</td>
                 <td className="muted">{c.paymentTerms}</td>
                 <td className="muted">{c.freightTerms}</td>
-                <td className="right mono">{(c.wcInterestPct * 100).toFixed(2)}</td>
-                <td className="right mono">{(c.lcInterestPct * 100).toFixed(2)}</td>
-                <td className="right mono">{(c.marginPct * 100).toFixed(2)}</td>
-                <td className="right mono">{(c.commissionPct * 100).toFixed(2)}</td>
+                <td className="right mono">{pct(c.wcInterestPct)}</td>
+                <td className="right mono">{pct(c.lcInterestPct)}</td>
+                <td className="right mono">{pct(c.marginPct)}</td>
+                <td className="right mono">{pct(c.commissionPct)}</td>
                 {canEdit && (
                   <td className="right">
                     <button className="btn small" onClick={() => openEdit(c)}>
@@ -158,18 +165,25 @@ export function CustomersPage() {
                 )}
               </tr>
             ))}
+            {sorted.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={11}>
+                  {items.length === 0 ? 'No customers yet. A quote needs one.' : 'No customer matches that search.'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
       {showForm && (
-        <Modal title={editing ? 'Edit customer' : 'New customer'} onClose={() => setShowForm(false)}>
+        <Modal title={editing ? 'Edit customer' : 'New customer'} onClose={() => setShowForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Customer name</label>
               <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Region</label>
               <select
                 value={form.region}
@@ -184,9 +198,9 @@ export function CustomersPage() {
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="field">
-              <label>Currency {form.region === 'Domestic (India)' && <span className="muted">(Domestic is always INR)</span>}</label>
+            </Field>
+            <Field>
+              <label>Currency {form.region === 'Domestic (India)' && <span className="muted">(always INR in India)</span>}</label>
               <select
                 value={form.currency}
                 disabled={form.region === 'Domestic (India)'}
@@ -198,53 +212,57 @@ export function CustomersPage() {
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
-              <label>Countries (ctrl/cmd-click to select multiple)</label>
-              <select
-                multiple
-                size={6}
-                value={form.countries}
-                onChange={(e) => setForm({ ...form, countries: Array.from(e.target.selectedOptions, (o) => o.value) })}
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            </Field>
+            <Field style={{ gridColumn: '1 / -1' }}>
+              <label>Countries they buy for (at least one)</label>
+              <SearchableSelect<string>
+                value=""
+                placeholder="Type a country to add it"
+                onChange={(c) => c && setForm((f) => ({ ...f, countries: [...f.countries, c] }))}
+                options={COUNTRIES.filter((c) => !form.countries.includes(c)).map((c) => ({ value: c, label: c }))}
+              />
+              {form.countries.length > 0 && (
+                <div className="tag-row" style={{ marginTop: 4 }}>
+                  {form.countries.map((c) => (
+                    <button key={c} type="button" className="chip on" title={`Remove ${c}`} onClick={() => setForm((f) => ({ ...f, countries: f.countries.filter((x) => x !== c) }))}>
+                      {c} <span aria-hidden="true">&nbsp;&times;</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Field>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Payment terms</label>
               <input value={form.paymentTerms} onChange={(e) => setForm({ ...form, paymentTerms: e.target.value })} />
-            </div>
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            </Field>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Freight terms</label>
               <input value={form.freightTerms} onChange={(e) => setForm({ ...form, freightTerms: e.target.value })} />
-            </div>
-            <div className="field">
-              <label>W.C. Interest %</label>
-              <input type="number" step="0.01" value={form.wcInterestPct} onChange={(e) => setForm({ ...form, wcInterestPct: Number(e.target.value) })} />
-            </div>
-            <div className="field">
-              <label>LC Interest %</label>
-              <input type="number" step="0.01" value={form.lcInterestPct} onChange={(e) => setForm({ ...form, lcInterestPct: Number(e.target.value) })} />
-            </div>
-            <div className="field">
-              <label>Margin % (negative adds margin)</label>
-              <input type="number" step="0.01" value={form.marginPct} onChange={(e) => setForm({ ...form, marginPct: Number(e.target.value) })} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
+              <label>Working capital interest %</label>
+              <NumberInput step="0.01" value={form.wcInterestPct} onChange={(n) => setForm({ ...form, wcInterestPct: n })} />
+            </Field>
+            <Field>
+              <label>LC interest %</label>
+              <NumberInput step="0.01" value={form.lcInterestPct} onChange={(n) => setForm({ ...form, lcInterestPct: n })} />
+            </Field>
+            <Field>
+              <label>Margin %</label>
+              <NumberInput step="0.01" value={form.marginPct} onChange={(n) => setForm({ ...form, marginPct: n })} />
+              {form.marginPct < 0 && <div className="hint warn">Below zero: quotes come out under cost.</div>}
+            </Field>
+            <Field>
               <label>Commission %</label>
-              <input type="number" step="0.01" value={form.commissionPct} onChange={(e) => setForm({ ...form, commissionPct: Number(e.target.value) })} />
-            </div>
+              <NumberInput step="0.01" value={form.commissionPct} onChange={(n) => setForm({ ...form, commissionPct: n })} />
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setShowForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={save} disabled={!form.name || form.countries.length === 0}>
-              Save
+            <button className="btn primary" onClick={save} disabled={saving.busy || !form.name.trim() || form.countries.length === 0}>
+              {saving.busy ? 'Saving...' : 'Save'}
             </button>
           </div>
         </Modal>

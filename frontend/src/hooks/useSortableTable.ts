@@ -20,9 +20,9 @@ export function useSortableTable<T>(
     copy.sort((a, b) => {
       const av = getter(a);
       const bv = getter(b);
-      if (av < bv) return sortDir === 'asc' ? -1 : 1;
-      if (av > bv) return sortDir === 'asc' ? 1 : -1;
-      return 0;
+      // Names as a person would file them: "apple" next to "Apple", "PDD2" before "PDD10".
+      const order = typeof av === 'string' && typeof bv === 'string' ? av.localeCompare(bv, 'en', { numeric: true, sensitivity: 'base' }) : av < bv ? -1 : av > bv ? 1 : 0;
+      return sortDir === 'asc' ? order : -order;
     });
     return copy;
     // eslint-disable-next-line react-hooks/exhaustive-deps

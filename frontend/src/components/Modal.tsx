@@ -1,10 +1,14 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { Alert } from './Alert';
 
 const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+// `error` shows at the top of the dialog itself: an error raised while a dialog is open would otherwise
+// appear on the page behind it, where it can't be seen.
+export function Modal({ title, onClose, children, wide, error }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; error?: string | null }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const pressedBackdrop = useRef(false);
   // Call sites pass an inline arrow function for onClose, so its identity changes on every
   // parent render (e.g. every keystroke in a sibling field). Keeping it in a ref read by the
   // handler below lets the setup effect run once per modal instance (mount only) instead of
@@ -49,9 +53,12 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   }, []);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={dialogRef} onClick={(e) => e.stopPropagation()}>
+    // Closes only when the press both starts and ends on the backdrop - dragging to select text in a field
+    // and letting go outside the dialog must not throw the form away.
+    <div className="modal-overlay" onMouseDown={(e) => (pressedBackdrop.current = e.target === e.currentTarget)} onClick={(e) => e.target === e.currentTarget && pressedBackdrop.current && onClose()}>
+      <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={dialogRef}>
         <h3 id={titleId}>{title}</h3>
+        {error && <Alert type="error">{error}</Alert>}
         {children}
       </div>
     </div>

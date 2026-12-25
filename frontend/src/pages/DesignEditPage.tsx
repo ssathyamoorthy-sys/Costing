@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { api, ApiError, uploadDesignPhoto } from '../api';
+import { api, ApiError, uploadDesignPhoto, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { canEditLibrary, canManageLibrary, isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
+import { Field } from '../components/Field';
 
 interface SizeRow {
   label: string; // garments (bathrobes): the size - S, M, L, XL...
@@ -79,7 +80,7 @@ export function DesignEditPage() {
   const [handoffDismissed, setHandoffDismissed] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const fail = (e: unknown) => setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+  const fail = (e: unknown) => setError(errorMessage(e));
 
   useEffect(() => {
     if (!allowed) return;
@@ -160,13 +161,13 @@ export function DesignEditPage() {
       const payload = buildPayload(status);
       if (isNew) {
         const created = await api.post<Design>('/designs', payload);
-        navigate(`/library/${created.id}`, { replace: true, state: { notice: canManage ? 'Design saved as a draft. Now add its photos below, then publish it.' : 'Design saved as a draft. Now add its photos below. A Supervisor or Admin will review and publish it - the details can no longer be changed here.' } });
+        navigate(`/library/${created.id}`, { replace: true, state: { notice: canManage ? 'Design saved as a draft. Now add its photos below, then publish it.' : 'Design saved as a draft. Now add its photos below. A Supervisor or Admin will review and publish it. The details can no longer be changed here.' } });
         return;
       }
       const updated = await api.put<Design>(`/designs/${id}`, payload);
       setDesign(updated);
       setForm(fromDesign(updated));
-      setNotice(status === 'PUBLISHED' ? 'Saved and published - merchandisers can now see this design.' : status === 'DRAFT' ? 'Saved as a draft (hidden from merchandisers).' : 'Saved.');
+      setNotice(status === 'PUBLISHED' ? 'Saved and published. Merchandisers can now see this design.' : status === 'DRAFT' ? 'Saved as a draft (hidden from merchandisers).' : 'Saved.');
     } catch (e) {
       fail(e);
     } finally {
@@ -190,9 +191,12 @@ export function DesignEditPage() {
     }
     setUploading(null);
     if (problems.length) setError(problems.join(' | '));
-    const fresh = await api.get<Design>(`/designs/${design.id}`);
-    setDesign(fresh);
     if (fileRef.current) fileRef.current.value = '';
+    try {
+      setDesign(await api.get<Design>(`/designs/${design.id}`));
+    } catch (e) {
+      fail(e);
+    }
   }
 
   async function reorder(photoIds: number[]) {
@@ -230,23 +234,26 @@ export function DesignEditPage() {
     }
   }
 
+  // Until the design has arrived there is nothing true to show, and an empty form could be typed into.
+  if (!isNew && !design) return error ? <Alert type="error">{error}</Alert> : <p className="muted">Loading...</p>;
+
   const published = design?.status === 'PUBLISHED';
   const readOnly = !isNew && !canManage;
-  // A message handed over by the router right after a new design was created (the editor is reused
-  // when /library/new becomes /library/:id, so it has to be read from the location, not at mount).
+  // A message handed over by the router right after a new design was created (/library/new became
+  // /library/:id, which starts the page afresh, so the message travels with the address).
   const handoffNotice = typeof (location.state as { notice?: string } | null)?.notice === 'string' ? (location.state as { notice: string }).notice : null;
   const text = (key: keyof FormState, label: string, placeholder?: string, listId?: string) => (
-    <div className="field">
+    <Field>
       <label>{label}</label>
       <input value={form[key] as string} onChange={(e) => set(key, e.target.value as never)} placeholder={placeholder} list={listId} />
-    </div>
+    </Field>
   );
 
   return (
     <div>
       <div className="toolbar">
         <h2>
-          {isNew ? 'New design' : `${design?.code ?? '...'} - ${design?.name ?? ''}`}{' '}
+          {isNew ? 'New design' : `${design?.code}, ${design?.name}`}{' '}
           {design && <span className={`badge ${published ? 'approved' : 'draft'}`} style={{ marginLeft: 8 }}>{published ? 'Published' : 'Draft'}</span>}
         </h2>
         <div className="tag-row">
@@ -299,7 +306,7 @@ export function DesignEditPage() {
       <div className="design-edit-grid">
         <div className="panel">
           <h4 style={{ marginTop: 0 }}>
-            Photos <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>- the first one is the cover</span>
+            Photos <span className="count">the first one is the cover</span>
           </h4>
           {isNew || !design ? (
             <p className="muted">Save the design first, then add its photos here.</p>
@@ -348,7 +355,7 @@ export function DesignEditPage() {
             </>
           )}
 
-          <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+          <fieldset disabled={readOnly} className="plain">
           <h4 style={{ marginTop: 22 }}>Colourways</h4>
           <div className="inline-rows">
             {form.colorways.map((c, i) => (
@@ -372,16 +379,16 @@ export function DesignEditPage() {
 
         <div className="panel">
           <h4 style={{ marginTop: 0 }}>Specification</h4>
-          <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+          <fieldset disabled={readOnly} className="plain">
           <datalist id="categories">{lookups?.categories.map((c) => <option key={c} value={c} />)}</datalist>
           <datalist id="collections">{lookups?.collections.map((c) => <option key={c} value={c} />)}</datalist>
           <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' }}>
             {text('code', 'Design code *', 'e.g. ALI-BT-0412')}
             {text('category', 'Category', 'e.g. Bath towel', 'categories')}
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Design name *</label>
               <input value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Greenline Stripe Bath Towel" />
-            </div>
+            </Field>
             {text('collection', 'Collection / season', 'e.g. Spring 2027', 'collections')}
             {text('construction', 'Construction / weave', 'e.g. Terry, dobby border')}
             {text('composition', 'Composition', 'e.g. 100% cotton, ring-spun')}
@@ -390,20 +397,20 @@ export function DesignEditPage() {
             {text('care', 'Care', 'e.g. Machine wash 40C')}
             {text('certifications', 'Certifications', 'e.g. OEKO-TEX, BCI')}
             {text('tags', 'Tags', 'comma separated')}
-            <div className="field">
+            <Field>
               <label>MOQ (pcs)</label>
               <input type="number" min={0} value={form.moqPcs} onChange={(e) => set('moqPcs', e.target.value)} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Lead time (days)</label>
               <input type="number" min={0} value={form.leadTimeDays} onChange={(e) => set('leadTimeDays', e.target.value)} />
-            </div>
+            </Field>
           </div>
 
           <h4 style={{ marginTop: 20 }}>Sizes</h4>
           {garment && (
             <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
-              Garment ({garmentReason}): sized by <strong>size and GSM</strong> - length and width don't apply.
+              Garment ({garmentReason}): sized by <strong>size and GSM</strong>; length and width don't apply.
             </p>
           )}
           <datalist id="garment-sizes">{GARMENT_SIZES.map((g) => <option key={g} value={g} />)}</datalist>
@@ -449,7 +456,7 @@ export function DesignEditPage() {
             Link the design to the costing product and item type it is made as, so a merchandiser can start a quote from it in one click. Costs are never shown here.
           </p>
           <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-            <div className="field">
+            <Field>
               <label>Linked product (quality)</label>
               <SearchableSelect
                 value={form.productId}
@@ -458,8 +465,8 @@ export function DesignEditPage() {
                 options={(lookups?.products ?? []).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                 placeholder="None"
               />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Item type</label>
               <SearchableSelect
                 value={form.itemTypeId}
@@ -468,7 +475,7 @@ export function DesignEditPage() {
                 options={(lookups?.itemTypes ?? []).map((t) => ({ value: t.id, label: t.name }))}
                 placeholder="None"
               />
-            </div>
+            </Field>
           </div>
 
           </fieldset>

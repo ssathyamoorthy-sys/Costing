@@ -1,4 +1,5 @@
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import logo from '../assets/logo.png';
 import { Fragment, useEffect, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { api } from '../api';
@@ -25,35 +26,35 @@ const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; 
     title: 'Quoting',
     items: [
       { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'] },
-      { to: '/templates', label: 'Quote Templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
+      { to: '/templates', label: 'Quote templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
       { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
     ],
   },
   {
     title: 'Library',
     items: [
-      { to: '/library', label: 'Product Library', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER'] },
+      { to: '/library', label: 'Product library', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER'] },
       { to: '/catalogues', label: 'Catalogues', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
     ],
   },
   {
     title: 'Masters',
     items: [
-      { to: '/raw-materials', label: 'Raw Material Master', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE'] },
-      { to: '/products', label: 'Product Master', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/customers', label: 'Customer Master', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/item-types', label: 'Item Types (Stitching/Packing)', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/processing-charges', label: 'Processing Charges', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/scenario-rules', label: 'Scenario Rules', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/accessory-types', label: 'Accessory Types', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/hsn-codes', label: 'HSN Master (DBK/ROSCTL)', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/exchange-rates', label: 'Exchange Rates', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/general-settings', label: 'General Mapping', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/raw-materials', label: 'Raw materials', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE'] },
+      { to: '/products', label: 'Products', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/customers', label: 'Customers', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/item-types', label: 'Item types', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/processing-charges', label: 'Processing charges', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/scenario-rules', label: 'Scenario rules', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/accessory-types', label: 'Accessory types', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/hsn-codes', label: 'HSN codes', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/exchange-rates', label: 'Exchange rates', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/general-settings', label: 'General settings', roles: ['ADMIN', 'SUPERVISOR'] },
     ],
   },
   {
     title: 'Administration',
-    items: [{ to: '/users', label: 'User Rights', roles: ['ADMIN'] }],
+    items: [{ to: '/users', label: 'Users and rights', roles: ['ADMIN'] }],
   },
 ];
 
@@ -82,6 +83,22 @@ export function Layout() {
     };
   }, []);
 
+  // Names the browser tab after the page, so several open tabs can be told apart. A page about one record
+  // (a quote) then puts its own number there - see useDocumentTitle.
+  const { pathname } = useLocation();
+  useEffect(() => {
+    const page = NAV_SECTIONS.flatMap((s) => s.items).find((i) => (i.to === '/' ? pathname === '/' : pathname.startsWith(i.to)));
+    document.title = `${page?.label ?? 'Terry Towel Costing'}${page ? ' - Terry Towel Costing' : ''}`;
+  }, [pathname]);
+
+  // The menu covers the page on a phone, so Escape closes it like any other overlay.
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMobileNavOpen(false);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileNavOpen]);
+
   if (!user) return null;
 
   return (
@@ -89,11 +106,11 @@ export function Layout() {
       <div className={`sidebar-backdrop ${mobileNavOpen ? 'open' : ''}`} onClick={() => setMobileNavOpen(false)} />
       <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="brand">
-          <img src="/logo.jpg" alt="Adwaith Lakshmi Industries" className="brand-logo" />
+          <img src={logo} alt="Adwaith Lakshmi Industries" className="brand-logo" />
           Terry Towel Costing
-          <small>Adwaith Lakshmi Industries</small>
         </div>
-        <nav>
+        <div className="dobby slim" aria-hidden="true" />
+        <nav aria-label="Main">
           {NAV_SECTIONS.map((section) => {
             const items = section.items.filter((item) => item.roles.includes(user.role));
             if (items.length === 0) return null;
@@ -111,32 +128,26 @@ export function Layout() {
           })}
         </nav>
         <div className="footer">
-          {user.name}
-          <br />
-          {ROLE_LABELS[user.role]}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, alignItems: 'flex-start' }}>
-            <Link className="btn small" to="/change-password" style={{ whiteSpace: 'nowrap' }} onClick={() => setMobileNavOpen(false)}>
+          <strong>{user.name}</strong>
+          <span className="role">{ROLE_LABELS[user.role]}</span>
+          <div className="account">
+            <Link to="/change-password" onClick={() => setMobileNavOpen(false)}>
               Change password
             </Link>
-            <button className="btn small" onClick={logout}>
-              Log out
-            </button>
+            <button onClick={logout}>Log out</button>
           </div>
         </div>
       </aside>
       <div className="main">
         <div className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button className="hamburger-btn" aria-label="Toggle menu" onClick={() => setMobileNavOpen((o) => !o)}>
-              ☰
-            </button>
-            <h1>Terry Towel Costing</h1>
-          </div>
-          <div className="user-chip">
-            {unread > 0 && <span className="notif-dot" title={`${unread} unread notifications`} />}
-            <strong>{user.name}</strong>
-            <span className="user-role">{ROLE_LABELS[user.role]}</span>
-          </div>
+          <button className="hamburger-btn" aria-label={unread > 0 ? `Menu, ${unread} unread notifications` : 'Menu'} aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen((o) => !o)}>
+            <svg width="18" height="14" viewBox="0 0 18 14" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d="M0 1h18M0 7h18M0 13h18" />
+            </svg>
+            {unread > 0 && <span className="notif-dot" />}
+          </button>
+          <span className="app-name">Terry Towel Costing</span>
+          <span className="user-chip">{user.name}</span>
         </div>
         <div className="content">
           <Outlet />

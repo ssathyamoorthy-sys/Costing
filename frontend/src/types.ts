@@ -36,6 +36,7 @@ export interface RawMaterialRate {
   validFrom: string;
   validTo: string | null;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  rawMaterial?: { code: string; description: string | null };
   enteredBy?: { name: string };
   approvedBy?: { name: string } | null;
   rejectReason?: string | null;
@@ -391,6 +392,8 @@ export interface Quote {
   purchaseOrderUploadedAt?: string | null;
   purchaseOrderUploadedBy?: { name: string } | null;
   version: number;
+  submittedAt?: string | null;
+  approvedAt?: string | null;
   createdAt: string;
   lines: QuoteLine[];
 }

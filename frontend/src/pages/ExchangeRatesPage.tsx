@@ -1,110 +1,147 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type { ExchangeRate } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
+import { Field } from '../components/Field';
 import { Modal } from '../components/Modal';
+import { NumberInput } from '../components/NumberInput';
+import { useAction } from '../hooks/useAction';
+import { currencySymbol, date, dayInput, money } from '../lib/format';
 
-const empty = { currency: 'USD', ratePerInr: 0, validFrom: new Date().toISOString().slice(0, 10) };
+const CURRENCIES = ['USD', 'GBP', 'EUR'];
+const emptyForm = () => ({ currency: 'USD', ratePerInr: 0, validFrom: dayInput() });
 
 export function ExchangeRatesPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
   const [items, setItems] = useState<ExchangeRate[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(emptyForm());
   const [showForm, setShowForm] = useState(false);
+  const saving = useAction();
 
   function load() {
-    api.get<ExchangeRate[]>('/exchange-rates').then(setItems).catch((e) => setError(e.message));
+    api
+      .get<ExchangeRate[]>('/exchange-rates')
+      .then(setItems)
+      .catch((e) => setError(errorMessage(e)))
+      .finally(() => setLoading(false));
   }
   useEffect(load, []);
 
-  async function save() {
-    try {
-      await api.post('/exchange-rates', form);
-      setShowForm(false);
-      setForm(empty);
-      load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+  function openNew(currency: string) {
+    saving.setError(null);
+    setForm({ ...emptyForm(), currency });
+    setShowForm(true);
   }
 
-  const currencies = ['USD', 'GBP', 'EUR'];
+  function save() {
+    saving.run(async () => {
+      await api.post('/exchange-rates', form);
+      setShowForm(false);
+      load();
+    });
+  }
+
+  // Newest first from the server. The one in use is the latest that has already started: a rate entered
+  // ahead for next week is on file but not yet what quotes are priced at.
+  const today = dayInput();
+  const startsOn = (r: ExchangeRate) => dayInput(new Date(r.validFrom));
 
   return (
     <div>
       <div className="toolbar">
-        <h2>Exchange Rates</h2>
+        <h2>Exchange rates</h2>
         {canEdit && (
-          <button className="btn primary" onClick={() => setShowForm(true)}>
-            + Add rate (weekly update)
+          <button className="btn primary" onClick={() => openNew('USD')}>
+            + Add rate
           </button>
         )}
       </div>
-      <p className="muted">INR value of 1 unit of foreign currency. The most recent rate on or before today is used for costing.</p>
+      <p className="muted">What one unit of each currency is worth in rupees. Quotes use the latest rate that has started.</p>
       {error && <Alert type="error">{error}</Alert>}
-      <div className="panel">
-        {currencies.map((cur) => {
-          const rows = items.filter((r) => r.currency === cur);
-          const current = rows[0];
-          return (
-            <div key={cur} style={{ marginBottom: 18 }}>
-              <h4 style={{ margin: '0 0 6px' }}>
-                {cur} {current ? <span className="mono">- ₹{current.ratePerInr} (since {new Date(current.validFrom).toLocaleDateString()})</span> : <span className="muted">no rate on file</span>}
-              </h4>
-              {rows.length > 1 && (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Rate</th>
-                      <th>Valid From</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.slice(1).map((r) => (
-                      <tr key={r.id}>
-                        <td className="mono">₹{r.ratePerInr}</td>
-                        <td>{new Date(r.validFrom).toLocaleDateString()}</td>
+      {loading && <p className="muted">Loading...</p>}
+      <div className="rate-cards">
+        {!loading &&
+          CURRENCIES.map((cur) => {
+            const rows = items.filter((r) => r.currency === cur);
+            const current = rows.find((r) => startsOn(r) <= today);
+            const older = rows.filter((r) => r !== current);
+            return (
+              <section key={cur} className="panel">
+                <div className="panel-head">
+                  <h3>
+                    {cur} <span className="muted">{currencySymbol(cur)}1</span>
+                  </h3>
+                  {canEdit && (
+                    <button className="btn small" onClick={() => openNew(cur)}>
+                      Update
+                    </button>
+                  )}
+                </div>
+                {current ? (
+                  <>
+                    <div className="figure">{money(current.ratePerInr, 'INR')}</div>
+                    <div className="muted">since {date(current.validFrom)}</div>
+                  </>
+                ) : (
+                  <span className="badge rejected">No rate, so {cur} quotes can't be priced</span>
+                )}
+                {older.length > 0 && (
+                  <table style={{ marginTop: 14 }}>
+                    <thead>
+                      <tr>
+                        <th>From</th>
+                        <th className="right">Rate</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          );
-        })}
+                    </thead>
+                    <tbody>
+                      {older.map((r) => (
+                        <tr key={r.id}>
+                          <td>
+                            {date(r.validFrom)} {startsOn(r) > today && <span className="badge pending">Not started</span>}
+                          </td>
+                          <td className="right mono">{money(r.ratePerInr, 'INR')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </section>
+            );
+          })}
       </div>
 
       {showForm && (
-        <Modal title="New exchange rate" onClose={() => setShowForm(false)}>
+        <Modal title="New exchange rate" onClose={() => setShowForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Currency</label>
               <select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>
-                {currencies.map((c) => (
+                {CURRENCIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="field">
-              <label>Rate (INR per 1 unit)</label>
-              <input type="number" value={form.ratePerInr} onChange={(e) => setForm({ ...form, ratePerInr: Number(e.target.value) })} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
+              <label>Rupees for {currencySymbol(form.currency)}1</label>
+              <NumberInput value={form.ratePerInr} onChange={(n) => setForm({ ...form, ratePerInr: n })} />
+            </Field>
+            <Field>
               <label>Valid from</label>
               <input type="date" value={form.validFrom} onChange={(e) => setForm({ ...form, validFrom: e.target.value })} />
-            </div>
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setShowForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={save}>
-              Save
+            <button className="btn primary" onClick={save} disabled={saving.busy || !(form.ratePerInr > 0) || !form.validFrom}>
+              {saving.busy ? 'Saving...' : 'Save'}
             </button>
           </div>
         </Modal>

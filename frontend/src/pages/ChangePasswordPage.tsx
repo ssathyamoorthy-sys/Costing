@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import { Alert } from '../components/Alert';
+import { Field } from '../components/Field';
 
 export function ChangePasswordPage() {
   const [currentPassword, setCurrentPassword] = useState('');
@@ -16,7 +17,7 @@ export function ChangePasswordPage() {
     setSuccess(false);
 
     if (newPassword !== confirmPassword) {
-      setError('New password and confirmation do not match');
+      setError("The two new passwords don't match. Type them again.");
       return;
     }
 
@@ -28,7 +29,7 @@ export function ChangePasswordPage() {
       setNewPassword('');
       setConfirmPassword('');
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -37,42 +38,45 @@ export function ChangePasswordPage() {
   return (
     <div>
       <div className="toolbar">
-        <h2>Change Password</h2>
+        <h2>Change password</h2>
       </div>
       {error && <Alert type="error">{error}</Alert>}
-      {success && <Alert type="success">Password changed successfully.</Alert>}
+      {success && <Alert type="success">Password changed. Use the new one next time you sign in.</Alert>}
       <div className="panel" style={{ maxWidth: 420 }}>
         <form onSubmit={submit}>
-          <div className="form-grid">
-            <div className="field">
+          <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
+            <Field>
               <label>Current password</label>
               <input
                 type="password"
+                autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 required
               />
-            </div>
-            <div className="field">
-              <label>New password</label>
+            </Field>
+            <Field>
+              <label>New password (8 characters or more)</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 minLength={8}
                 required
               />
-            </div>
-            <div className="field">
-              <label>Confirm new password</label>
+            </Field>
+            <Field>
+              <label>New password again</label>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 minLength={8}
                 required
               />
-            </div>
+            </Field>
           </div>
           <button className="btn primary" type="submit" disabled={saving} style={{ marginTop: 16 }}>
             {saving ? 'Saving...' : 'Change password'}

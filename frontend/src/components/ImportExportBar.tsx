@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import { ApiError, openBinary, uploadFile } from '../api';
+import { useRef, useState, type ReactNode } from 'react';
+import { errorMessage, openBinary, uploadFile } from '../api';
+import { count } from '../lib/format';
 import { Alert } from './Alert';
 
 interface ImportResult {
@@ -16,17 +17,21 @@ export function ImportExportBar({
   importUrl,
   canEdit,
   onImported,
+  children,
 }: {
   exportUrl: string;
   exportFilename: string;
   importUrl: string;
   canEdit: boolean;
   onImported: () => void;
+  // The page's own search box and filters, which sit on the same line.
+  children?: ReactNode;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -39,18 +44,32 @@ export function ImportExportBar({
       setResult(res);
       onImported();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = '';
     }
   }
 
+  async function exportNow() {
+    setExporting(true);
+    setError(null);
+    try {
+      await openBinary(exportUrl, exportFilename);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
-    <div style={{ marginBottom: 14 }}>
-      <div className="tag-row">
-        <button className="btn" onClick={() => openBinary(exportUrl, exportFilename)}>
-          Export to Excel
+    <div className="import-export">
+      <div className="filters">
+        {children}
+        <span className="gap" />
+        <button className="btn" onClick={exportNow} disabled={exporting}>
+          {exporting ? 'Exporting...' : 'Export to Excel'}
         </button>
         {canEdit && (
           <>
@@ -64,8 +83,8 @@ export function ImportExportBar({
       {error && <Alert type="error">{error}</Alert>}
       {result && (
         <Alert type="success">
-          Imported {result.totalRows ?? 0} row(s): {result.created ?? 0} created, {result.updated ?? 0} updated
-          {result.ratesAdded != null ? `, ${result.ratesAdded} new rate(s) approved` : ''}.
+          Imported {count(result.totalRows ?? 0, 'row')}: {result.created ?? 0} created, {result.updated ?? 0} updated
+          {result.ratesAdded != null ? `, ${count(result.ratesAdded, 'new rate')} approved` : ''}.
           {result.warnings && result.warnings.length > 0 && (
             <ul style={{ margin: '6px 0 0' }}>
               {result.warnings.map((w, i) => (

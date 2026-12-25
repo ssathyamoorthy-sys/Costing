@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, fetchBlobUrl, openBinary } from '../api';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -20,6 +20,7 @@ import {
   type Customer,
   type Design,
 } from '../types';
+import { Field } from '../components/Field';
 
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
 const detailCount = (fields: string[]) => fields.filter((f) => f !== 'photo').length;
@@ -28,6 +29,7 @@ export function CatalogueEditPage() {
   const { id } = useParams();
   const isNew = !id;
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
   const allowed = canUseCatalogues(user?.role);
 
@@ -68,6 +70,16 @@ export function CatalogueEditPage() {
   }, [id, isNew, allowed]);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
+  const pending = (location.state as { then?: 'notice' | 'preview' | 'export' } | null)?.then;
+  useEffect(() => {
+    if (!saved || !pending) return;
+    navigate('.', { replace: true, state: null }); // once only, not again on a reload
+    if (pending === 'preview') showPreview();
+    else if (pending === 'export') exportPdf();
+    else setNotice('Saved.');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved, pending]);
+
   const byId = useMemo(() => new Map(library.map((d) => [d.id, d])), [library]);
   // Anyone who can quote may START a catalogue; once it is saved only a Supervisor/Admin changes it.
   const privileged = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
@@ -91,7 +103,7 @@ export function CatalogueEditPage() {
   }
 
   // Saves if there is anything to save; resolves to the catalogue id (or null if it failed).
-  async function ensureSaved(): Promise<number | null> {
+  async function ensureSaved(then: 'notice' | 'preview' | 'export'): Promise<number | null> {
     if (!payload.name) { setError('Give the catalogue a name.'); return null; }
     if (tooManyDetails) { setError(`6 per page has room for at most ${MAX_DETAILS_SIX_UP} details. Untick some, or choose 4 per page.`); return null; }
     if (!dirty && saved) return saved.id;
@@ -100,8 +112,10 @@ export function CatalogueEditPage() {
     try {
       if (isNew) {
         const c = await api.post<Catalogue>('/catalogues', payload);
-        navigate(`/catalogues/${c.id}`, { replace: true });
-        return c.id;
+        // A new catalogue gets its own address, which starts this page afresh - so what was asked for
+        // (say, the preview) travels with it and is carried out there.
+        navigate(`/catalogues/${c.id}`, { replace: true, state: { then } });
+        return null;
       }
       const c = await api.put<Catalogue>(`/catalogues/${id}`, payload);
       setSaved(c);
@@ -115,7 +129,7 @@ export function CatalogueEditPage() {
   }
   async function save() {
     setNotice(null);
-    if ((await ensureSaved()) != null) setNotice('Saved.');
+    if ((await ensureSaved('notice')) != null) setNotice('Saved.');
   }
   async function deleteCatalogue() {
     setBusy(true);
@@ -131,7 +145,7 @@ export function CatalogueEditPage() {
   }
   async function showPreview() {
     setNotice(null);
-    const cid = await ensureSaved();
+    const cid = await ensureSaved('preview');
     if (cid == null) return;
     setBusy(true);
     try {
@@ -144,7 +158,7 @@ export function CatalogueEditPage() {
   }
   async function exportPdf() {
     setNotice(null);
-    const cid = await ensureSaved();
+    const cid = await ensureSaved('export');
     if (cid == null) return;
     try {
       await openBinary(`/catalogues/${cid}/pdf`, `${payload.name}.pdf`);
@@ -205,15 +219,15 @@ export function CatalogueEditPage() {
       <div className="design-edit-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.2fr)' }}>
         <div className="panel">
           <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
-            <div className="field">
+            <Field>
               <label>Catalogue name *</label>
               <input value={name} disabled={!mayChange} onChange={(e) => setName(e.target.value)} placeholder="e.g. Spring 2027 - Hotel range" />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Prepared for (optional)</label>
               <SearchableSelect value={customerId} disabled={!mayChange} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="No customer" />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Layout</label>
               <select value={layout} disabled={!mayChange} onChange={(e) => setLayout(e.target.value as CatalogueLayout)}>
                 {(Object.keys(CATALOGUE_LAYOUT_LABELS) as CatalogueLayout[]).map((l) => (
@@ -222,11 +236,11 @@ export function CatalogueEditPage() {
                   </option>
                 ))}
               </select>
-            </div>
+            </Field>
           </div>
 
           <div style={{ marginTop: 16 }}>
-            <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>Show under each design</label>
+            <div className="label">Show under each design</div>
             <div className="tag-row" style={{ marginTop: 6 }}>
               <button type="button" className={`chip ${fields.includes('photo') ? 'on' : ''}`} disabled={!mayChange} onClick={() => toggleField('photo')} aria-pressed={fields.includes('photo')}>
                 {fields.includes('photo') ? '✓ ' : ''}Photo
@@ -244,13 +258,15 @@ export function CatalogueEditPage() {
             {tooManyDetails && <Alert type="error">Too many details for 6 per page - untick some, or choose 4 per page.</Alert>}
           </div>
           <div className="alert warning" style={{ marginTop: 14, marginBottom: 0, fontSize: 12 }}>
-            Prices are <strong>never</strong> included - a catalogue shows designs, not quotes.
+            Prices are <strong>never</strong> included: a catalogue shows designs, not quotes.
           </div>
         </div>
 
         <div className="panel">
           <div className="toolbar" style={{ marginBottom: 8 }}>
-            <h4 style={{ margin: 0 }}>Designs in this catalogue ({designIds.length})</h4>
+            <h4 style={{ margin: 0 }}>
+              Designs in this catalogue <span className="count">{designIds.length}</span>
+            </h4>
             {mayChange && (
               <button className="btn small" onClick={() => setPicker(true)}>
                 + Add from library
@@ -258,7 +274,7 @@ export function CatalogueEditPage() {
             )}
           </div>
           {designIds.length === 0 ? (
-            <p className="muted">No designs yet. Use "Add from library", or tick designs on the Product Library page.</p>
+            <p className="muted">No designs yet. Use "Add from library", or tick designs on the product library page.</p>
           ) : (
             designIds.map((did, i) => {
               const d = byId.get(did);
@@ -268,10 +284,10 @@ export function CatalogueEditPage() {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>
                       {d?.name ?? 'Design not available'}{' '}
-                      {d && d.status !== 'PUBLISHED' && <span className="badge pending" style={{ marginLeft: 6 }}>Not published - skipped</span>}
+                      {d && d.status !== 'PUBLISHED' && <span className="badge pending" style={{ marginLeft: 6 }}>Not published, left out</span>}
                     </div>
                     <div className="muted mono" style={{ fontSize: 11 }}>
-                      {d ? [d.code, d.sizes[0] ? sizeLabel2(d.sizes[0]) : null, distinctGsm(d).length > 1 ? `+${distinctGsm(d).length - 1} GSM` : null].filter(Boolean).join(' - ') : `#${did}`}
+                      {d ? [d.code, d.sizes[0] ? sizeLabel2(d.sizes[0]) : null, distinctGsm(d).length > 1 ? `+${distinctGsm(d).length - 1} GSM` : null].filter(Boolean).join(', ') : `#${did}`}
                     </div>
                   </div>
                   {mayChange && (

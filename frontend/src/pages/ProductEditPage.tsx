@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { api, ApiError, errorMessage } from '../api';
 import { SOURCING_LABELS, type AccessoryType, type Product, type RawMaterial, type SourcingType } from '../types';
 import { Alert } from '../components/Alert';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { useAction } from '../hooks/useAction';
+import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRecentItems } from '../hooks/useRecentItems';
+import { toPercentInput } from '../lib/format';
+import { Field } from '../components/Field';
+import { NumberInput } from '../components/NumberInput';
 
 interface YarnRow {
   slot: string;
@@ -54,13 +59,17 @@ export function ProductEditPage() {
   ]);
   const [accessoryRows, setAccessoryRows] = useState<AccessoryRow[]>([]);
 
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error, setError, run } = useAction();
+  // Set once a new product is on file: if its accessories then fail to save, the next try must update that
+  // product, not create it a second time and stop at "code already exists".
+  const [savedId, setSavedId] = useState<number | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
 
   useEffect(() => {
-    api.get<RawMaterial[]>('/raw-materials').then(setRawMaterials);
-    api.get<AccessoryType[]>('/accessory-types').then(setAccessoryTypes);
+    Promise.all([api.get<RawMaterial[]>('/raw-materials').then(setRawMaterials), api.get<AccessoryType[]>('/accessory-types').then(setAccessoryTypes)]).catch((e) => setError(errorMessage(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useDocumentTitle(isNew ? 'New product' : code || null);
 
   useEffect(() => {
     if (isNew) return;
@@ -68,19 +77,19 @@ export function ProductEditPage() {
       setCode(p.code);
       setName(p.name || '');
       setFields({
-        weavingWastagePct: p.weavingWastagePct * 100,
+        weavingWastagePct: toPercentInput(p.weavingWastagePct),
         weavingSizingCostPerKg: p.weavingSizingCostPerKg,
         firstVelourCharges: p.firstVelourCharges,
-        firstVelourLossPct: p.firstVelourLossPct * 100,
+        firstVelourLossPct: toPercentInput(p.firstVelourLossPct),
         secondVelourCharges: p.secondVelourCharges,
-        secondVelourLossPct: p.secondVelourLossPct * 100,
-        weightLossPct: p.weightLossPct * 100,
+        secondVelourLossPct: toPercentInput(p.secondVelourLossPct),
+        weightLossPct: toPercentInput(p.weightLossPct),
         transportLocalPerKg: p.transportLocalPerKg,
-        rejectionPct: p.rejectionPct * 100,
-        secondRejectionPct: (p.secondRejectionPct ?? 0) * 100,
-        yarnDyeingProcessLossPct: (p.yarnDyeingProcessLossPct ?? 0) * 100,
+        rejectionPct: toPercentInput(p.rejectionPct),
+        secondRejectionPct: toPercentInput(p.secondRejectionPct ?? 0),
+        yarnDyeingProcessLossPct: toPercentInput(p.yarnDyeingProcessLossPct ?? 0),
         washingCostPerKg: p.washingCostPerKg ?? 0,
-        washingLossPct: (p.washingLossPct ?? 0) * 100,
+        washingLossPct: toPercentInput(p.washingLossPct ?? 0),
       });
       setColorMethod(p.colorMethod ?? 'PIECE_DYED');
       setSourcingType(p.sourcingType ?? 'MANUFACTURED');
@@ -95,7 +104,8 @@ export function ProductEditPage() {
       );
       setAccessoryRows(p.accessories.map((a) => ({ accessoryTypeId: a.accessoryTypeId, costPerPiece: a.costPerPiece })));
       setLoading(false);
-    });
+    }).catch((e) => setError(errorMessage(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, isNew]);
 
   const mixingTotal = yarnRows.reduce((s, r) => s + (Number(r.mixingPct) || 0), 0);
@@ -163,8 +173,7 @@ export function ProductEditPage() {
     setAccessoryRows((rows) => rows.filter((_, idx) => idx !== i));
   }
 
-  async function save(force = false) {
-    setError(null);
+  function save(force = false) {
     setWarning(null);
     const payload = {
       code,
@@ -193,25 +202,24 @@ export function ProductEditPage() {
       force,
     };
 
-    try {
-      let productId = id ? Number(id) : undefined;
-      if (isNew) {
-        const created = await api.post<Product>('/products', payload);
-        productId = created.id;
-      } else {
-        await api.put(`/products/${id}`, payload);
-      }
-      if (productId) {
+    run(async () => {
+      try {
+        let productId = id ? Number(id) : savedId;
+        if (productId === null) {
+          productId = (await api.post<Product>('/products', payload)).id;
+          setSavedId(productId);
+        } else {
+          await api.put(`/products/${productId}`, payload);
+        }
         await api.put(`/products/${productId}/accessories`, accessoryRows);
+      } catch (e) {
+        const question = e instanceof ApiError && e.status === 422 ? (e.body as { warning?: string } | undefined)?.warning : undefined;
+        if (!question) throw e;
+        setWarning(`${question} Choose "Save anyway" if that is right.`);
+        return;
       }
       navigate('/products');
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 422 && (e.body as any)?.warning) {
-        setWarning((e.body as any).warning + ' Click "Save anyway" to confirm.');
-      } else {
-        setError(e instanceof ApiError ? e.message : String(e));
-      }
-    }
+    });
   }
 
   if (loading) {
@@ -220,7 +228,7 @@ export function ProductEditPage() {
         <div className="toolbar">
           <h2>Edit product</h2>
         </div>
-        <p className="muted">Loading...</p>
+        {error ? <Alert type="error">{error}</Alert> : <p className="muted">Loading...</p>}
       </div>
     );
   }
@@ -228,23 +236,20 @@ export function ProductEditPage() {
   return (
     <div>
       <div className="toolbar">
-        <h2>{isNew ? 'New product' : `Edit product ${code}`}</h2>
+        <h2>{isNew ? 'New product' : code}</h2>
       </div>
-      {error && <Alert type="error">{error}</Alert>}
-      {warning && <Alert type="warning">{warning}</Alert>}
-
       <div className="panel">
         <h3 style={{ marginTop: 0 }}>Basics</h3>
         <div className="form-grid">
-          <div className="field">
+          <Field>
             <label>Code</label>
             <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. PDD" />
-          </div>
-          <div className="field">
+          </Field>
+          <Field>
             <label>Name</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Plain Dyed Dobby" />
-          </div>
-          <div className="field">
+          </Field>
+          <Field>
             <label>Sourcing</label>
             <select value={sourcingType} onChange={(e) => changeSourcing(e.target.value as SourcingType)}>
               {(Object.keys(SOURCING_LABELS) as SourcingType[]).map((s) => (
@@ -253,11 +258,11 @@ export function ProductEditPage() {
                 </option>
               ))}
             </select>
-          </div>
+          </Field>
         </div>
         <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
           {sourcingType === 'MANUFACTURED' &&
-            'Woven and processed in-house from yarn. This quality can be used for any Item Type on a quote line (Bath Towel, Hand Towel, Bath Sheet, etc.).'}
+            'Woven and processed in-house from yarn. This quality can be used for any Item Type on a quote (Bath Towel, Hand Towel, Bath Sheet and so on).'}
           {sourcingType === 'TRADED_SEMI_FINISHED' &&
             'Semi-finished material bought per kg, then processed, stitched and packed in-house. Priced from the purchase rate instead of yarn and weaving.'}
           {sourcingType === 'TRADED_FINISHED' &&
@@ -269,93 +274,92 @@ export function ProductEditPage() {
         <h3 style={{ marginTop: 0 }}>{isFinished ? 'Purchase costs' : 'Process parameters'}</h3>
         <div className="form-grid">
           {!isFinished && (
-            <div className="field">
-              <label>Color method</label>
+            <Field>
+              <label>Dyeing</label>
               <select value={colorMethod} onChange={(e) => setColorMethod(e.target.value as 'PIECE_DYED' | 'YARN_DYED')}>
                 <option value="PIECE_DYED">Piece dyed (dyed as fabric after weaving)</option>
                 <option value="YARN_DYED">Yarn dyed (yarn dyed per-slot before weaving)</option>
               </select>
-            </div>
+            </Field>
           )}
           {shownColorMethod === 'YARN_DYED' && !isTraded && (
-            <div className="field">
+            <Field>
               <label>Yarn dyeing process loss %</label>
-              <input
-                type="number"
+              <NumberInput
                 step="0.01"
                 value={fields.yarnDyeingProcessLossPct}
-                onChange={(e) => setFields({ ...fields, yarnDyeingProcessLossPct: Number(e.target.value) })}
+                onChange={(n) => setFields({ ...fields, yarnDyeingProcessLossPct: n })}
               />
-            </div>
+            </Field>
           )}
           {!isTraded && (
             <>
-              <div className="field">
+              <Field>
                 <label>Weaving wastage %</label>
-                <input type="number" step="0.01" value={fields.weavingWastagePct} onChange={(e) => setFields({ ...fields, weavingWastagePct: Number(e.target.value) })} />
-              </div>
-              <div className="field">
+                <NumberInput step="0.01" value={fields.weavingWastagePct} onChange={(n) => setFields({ ...fields, weavingWastagePct: n })} />
+              </Field>
+              <Field>
                 <label>Weaving + sizing cost/kg (₹)</label>
-                <input type="number" value={fields.weavingSizingCostPerKg} onChange={(e) => setFields({ ...fields, weavingSizingCostPerKg: Number(e.target.value) })} />
-              </div>
+                <NumberInput value={fields.weavingSizingCostPerKg} onChange={(n) => setFields({ ...fields, weavingSizingCostPerKg: n })} />
+              </Field>
             </>
           )}
           {!isFinished && (
             <>
-          <div className="field">
+          <Field>
             <label>First velour charges (₹/kg)</label>
-            <input type="number" value={fields.firstVelourCharges} onChange={(e) => setFields({ ...fields, firstVelourCharges: Number(e.target.value) })} />
-          </div>
-          <div className="field">
+            <NumberInput value={fields.firstVelourCharges} onChange={(n) => setFields({ ...fields, firstVelourCharges: n })} />
+          </Field>
+          <Field>
             <label>First velour loss %</label>
-            <input type="number" step="0.01" value={fields.firstVelourLossPct} onChange={(e) => setFields({ ...fields, firstVelourLossPct: Number(e.target.value) })} />
-          </div>
+            <NumberInput step="0.01" value={fields.firstVelourLossPct} onChange={(n) => setFields({ ...fields, firstVelourLossPct: n })} />
+          </Field>
           {shownColorMethod === 'YARN_DYED' ? (
             <>
-              <div className="field">
+              <Field>
                 <label>Washing cost/kg (₹)</label>
-                <input type="number" value={fields.washingCostPerKg} onChange={(e) => setFields({ ...fields, washingCostPerKg: Number(e.target.value) })} />
-              </div>
-              <div className="field">
+                <NumberInput value={fields.washingCostPerKg} onChange={(n) => setFields({ ...fields, washingCostPerKg: n })} />
+              </Field>
+              <Field>
                 <label>Washing loss %</label>
-                <input type="number" step="0.01" value={fields.washingLossPct} onChange={(e) => setFields({ ...fields, washingLossPct: Number(e.target.value) })} />
-              </div>
+                <NumberInput step="0.01" value={fields.washingLossPct} onChange={(n) => setFields({ ...fields, washingLossPct: n })} />
+              </Field>
             </>
           ) : (
-            <div className="field">
+            <Field>
               <label>Weight loss %</label>
-              <input type="number" step="0.01" value={fields.weightLossPct} onChange={(e) => setFields({ ...fields, weightLossPct: Number(e.target.value) })} />
-            </div>
+              <NumberInput step="0.01" value={fields.weightLossPct} onChange={(n) => setFields({ ...fields, weightLossPct: n })} />
+            </Field>
           )}
-          <div className="field">
+          <Field>
             <label>Second velour charges (₹/kg)</label>
-            <input type="number" value={fields.secondVelourCharges} onChange={(e) => setFields({ ...fields, secondVelourCharges: Number(e.target.value) })} />
-          </div>
-          <div className="field">
+            <NumberInput value={fields.secondVelourCharges} onChange={(n) => setFields({ ...fields, secondVelourCharges: n })} />
+          </Field>
+          <Field>
             <label>Second velour loss %</label>
-            <input type="number" step="0.01" value={fields.secondVelourLossPct} onChange={(e) => setFields({ ...fields, secondVelourLossPct: Number(e.target.value) })} />
-          </div>
+            <NumberInput step="0.01" value={fields.secondVelourLossPct} onChange={(n) => setFields({ ...fields, secondVelourLossPct: n })} />
+          </Field>
             </>
           )}
-          <div className="field">
+          <Field>
             <label>{isFinished ? 'Transport (₹/kg)' : 'Local transport (₹/kg)'}</label>
-            <input type="number" value={fields.transportLocalPerKg} onChange={(e) => setFields({ ...fields, transportLocalPerKg: Number(e.target.value) })} />
-          </div>
-          <div className="field">
+            <NumberInput value={fields.transportLocalPerKg} onChange={(n) => setFields({ ...fields, transportLocalPerKg: n })} />
+          </Field>
+          <Field>
             <label>Rejection %</label>
-            <input type="number" step="0.01" value={fields.rejectionPct} onChange={(e) => setFields({ ...fields, rejectionPct: Number(e.target.value) })} />
-          </div>
+            <NumberInput step="0.01" value={fields.rejectionPct} onChange={(n) => setFields({ ...fields, rejectionPct: n })} />
+          </Field>
           {!isFinished && (
-            <div className="field">
+            <Field>
               <label>Second rejection % (garment items only)</label>
-              <input type="number" step="0.01" value={fields.secondRejectionPct} onChange={(e) => setFields({ ...fields, secondRejectionPct: Number(e.target.value) })} />
-            </div>
+              <NumberInput step="0.01" value={fields.secondRejectionPct} onChange={(n) => setFields({ ...fields, secondRejectionPct: n })} />
+            </Field>
           )}
         </div>
         {shownColorMethod === 'YARN_DYED' && (
           <p className="muted" style={{ marginTop: 10, marginBottom: 0 }}>
-            Yarn-dyed products skip the flat Processing Charge (by color) entirely - each yarn slot below carries
-            its own dyeing cost/kg instead, and washing (above) replaces the piece-dyed processing stage after weaving.
+            A yarn-dyed product has no processing charge by colour. Each yarn below has its own dyeing cost per kg, and washing
+            replaces piece dyeing after weaving.
           </p>
         )}
       </div>
@@ -374,7 +378,7 @@ export function ProductEditPage() {
         </div>
         {isTraded && (
           <p className="muted" style={{ marginTop: 0 }}>
-            Add the bought item to Raw Material Master first (its rate per kg, approved like any yarn rate), then pick it
+            Add the bought item to Raw materials first (its rate per kg, approved like any yarn rate), then pick it
             here at 100%. Rate changes then show up on open quotes the same way yarn rate changes do.
           </p>
         )}
@@ -411,7 +415,7 @@ export function ProductEditPage() {
                     />
                   </td>
                   <td className="right">
-                    <input type="number" step="0.1" value={row.mixingPct} onChange={(e) => updateYarnRow(i, { mixingPct: Number(e.target.value) })} style={{ width: 80, textAlign: 'right' }} />
+                    <NumberInput step="0.1" value={row.mixingPct} onChange={(n) => updateYarnRow(i, { mixingPct: n })} style={{ width: 80, textAlign: 'right' }} />
                     {groupSize > 1 && isLastRowOfSlot(i) && (
                       <div className="muted" style={{ fontSize: 11 }}>
                         "{row.slot}" total: {yarnSlotTotal(row.slot).toFixed(1)}%
@@ -421,11 +425,10 @@ export function ProductEditPage() {
                   {shownColorMethod === 'YARN_DYED' && (
                     <>
                       <td className="right">
-                        <input
-                          type="number"
+                        <NumberInput
                           step="0.1"
                           value={row.dyeingCostPerKg}
-                          onChange={(e) => updateYarnRow(i, { dyeingCostPerKg: Number(e.target.value) })}
+                          onChange={(n) => updateYarnRow(i, { dyeingCostPerKg: n })}
                           style={{ width: 90, textAlign: 'right' }}
                         />
                       </td>
@@ -446,7 +449,7 @@ export function ProductEditPage() {
                           + Variant
                         </button>
                       )}
-                      <button className="btn small danger" onClick={() => removeYarnRow(i)}>
+                      <button className="btn small danger-ghost" onClick={() => removeYarnRow(i)}>
                         Remove
                       </button>
                     </div>
@@ -461,7 +464,7 @@ export function ProductEditPage() {
       {!isFinished && (
       <div className="panel">
         <div className="toolbar">
-          <h3 style={{ margin: 0 }}>Default accessories (₹/piece)</h3>
+          <h3 style={{ margin: 0 }}>Accessories</h3>
           <button className="btn small" onClick={addAccessoryRow}>
             + Add accessory
           </button>
@@ -470,7 +473,7 @@ export function ProductEditPage() {
           <thead>
             <tr>
               <th>Accessory</th>
-              <th className="right">Cost/piece</th>
+              <th className="right">Cost per piece (₹)</th>
               <th></th>
             </tr>
           </thead>
@@ -485,32 +488,41 @@ export function ProductEditPage() {
                   />
                 </td>
                 <td className="right">
-                  <input type="number" step="0.1" value={row.costPerPiece} onChange={(e) => updateAccessoryRow(i, { costPerPiece: Number(e.target.value) })} style={{ width: 80, textAlign: 'right' }} />
+                  <NumberInput step="0.1" value={row.costPerPiece} onChange={(n) => updateAccessoryRow(i, { costPerPiece: n })} style={{ width: 80, textAlign: 'right' }} />
                 </td>
                 <td>
-                  <button className="btn small danger" onClick={() => removeAccessoryRow(i)}>
+                  <button className="btn small danger-ghost" onClick={() => removeAccessoryRow(i)}>
                     Remove
                   </button>
                 </td>
               </tr>
             ))}
+            {accessoryRows.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={3}>
+                  None. Add a brand label, wash care tag or barcode if every piece of this product carries one.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
       )}
 
+      {error && <Alert type="error">{error}</Alert>}
+      {warning && <Alert type="warning">{warning}</Alert>}
       <div className="tag-row">
-        <button className="btn" onClick={() => navigate('/products')}>
-          Cancel
-        </button>
-        <button className="btn primary" onClick={() => save(false)}>
-          Save
+        <button className="btn primary" onClick={() => save(false)} disabled={busy}>
+          {busy ? 'Saving...' : 'Save product'}
         </button>
         {warning && (
-          <button className="btn danger" onClick={() => save(true)}>
+          <button className="btn danger-ghost" onClick={() => save(true)} disabled={busy}>
             Save anyway
           </button>
         )}
+        <button className="btn" onClick={() => navigate('/products')}>
+          Cancel
+        </button>
       </div>
     </div>
   );

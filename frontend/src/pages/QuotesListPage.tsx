@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { api, errorMessage } from '../api';
 import { isMerchandisingRole, type Customer, type ExtractionResult, type Quote } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -8,27 +8,12 @@ import { Modal } from '../components/Modal';
 import { AiExtractModal } from '../components/AiExtractModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { SortableTh } from '../components/SortableTh';
+import { StatusBadge } from '../components/StatusBadge';
+import { date, money } from '../lib/format';
+import { QUOTE_STATUSES, quoteValue, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
 import { useRecentItems } from '../hooks/useRecentItems';
 import { useSortableTable } from '../hooks/useSortableTable';
-
-const STATUS_OPTIONS = ['DRAFT', 'PENDING_APPROVAL', 'RETURNED', 'APPROVED', 'REJECTED', 'SENT', 'CONVERTED_TO_ORDER', 'LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
-
-function statusLabel(status: string) {
-  switch (status) {
-    case 'RETURNED':
-      return 'Returned for correction';
-    case 'CONVERTED_TO_ORDER':
-      return 'Converted to Order';
-    case 'LOST_PRICE':
-      return 'Lost - Price';
-    case 'LOST_MOQ':
-      return 'Lost - MOQ';
-    case 'LOST_LEAD_TIME':
-      return 'Lost - Lead Time';
-    default:
-      return status.replace(/_/g, ' ');
-  }
-}
+import { Field } from '../components/Field';
 
 const PAGE_SIZE = 20;
 
@@ -46,29 +31,6 @@ function pageWindow(current: number, total: number): (number | 'ellipsis')[] {
   return result;
 }
 
-function statusBadgeClass(status: string) {
-  switch (status) {
-    case 'DRAFT':
-      return 'draft';
-    case 'PENDING_APPROVAL':
-      return 'pending';
-    case 'RETURNED':
-      return 'returned';
-    case 'APPROVED':
-    case 'CONVERTED_TO_ORDER':
-      return 'approved';
-    case 'REJECTED':
-    case 'LOST_PRICE':
-    case 'LOST_MOQ':
-    case 'LOST_LEAD_TIME':
-      return 'rejected';
-    case 'SENT':
-      return 'sent';
-    default:
-      return 'draft';
-  }
-}
-
 export function QuotesListPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -81,23 +43,51 @@ export function QuotesListPage() {
   const [showAiExtract, setShowAiExtract] = useState(false);
   const [pendingAiExtraction, setPendingAiExtraction] = useState<ExtractionResult | null>(null);
   const [recentCustomers, pushRecentCustomer] = useRecentItems('customer');
-  const [filterText, setFilterText] = useState('');
-  const [filterStatus, setFilterStatus] = useState('');
-  const [filterOwner, setFilterOwner] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [newError, setNewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
+
+  // Filters and page live in the address, so coming back from a quote finds the list as it was left, and
+  // the dashboard can link straight to "pending approval".
+  const [params, setParams] = useSearchParams();
+  const filterText = params.get('q') ?? '';
+  const filterStatus = params.get('status') ?? '';
+  const filterOwner = params.get('by') ?? '';
+  const page = Math.max(1, Number(params.get('page')) || 1);
+  function setParam(changes: Record<string, string>) {
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (!('page' in changes)) next.delete('page'); // a changed filter starts again from the first page
+        for (const [k, v] of Object.entries(changes)) {
+          if (v) next.set(k, v);
+          else next.delete(k);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+  }
 
   function load() {
     api
       .get<Quote[]>('/quotes')
       .then(setQuotes)
-      .catch((e) => setError(e.message))
+      .catch((e) => setError(errorMessage(e)))
       .finally(() => setLoading(false));
   }
   useEffect(load, []);
 
+  function loadCustomers() {
+    setNewError(null);
+    api
+      .get<Customer[]>('/customers')
+      .then(setCustomers)
+      .catch((e) => setNewError(errorMessage(e)));
+  }
+
   function openNew() {
-    api.get<Customer[]>('/customers').then(setCustomers);
+    loadCustomers();
     setCustomerEnquiryNo('');
     setPendingAiExtraction(null);
     setCustomerId('');
@@ -107,20 +97,23 @@ export function QuotesListPage() {
   function handleAiExtracted(result: ExtractionResult) {
     setShowAiExtract(false);
     setPendingAiExtraction(result);
-    api.get<Customer[]>('/customers').then(setCustomers);
+    loadCustomers();
     setCustomerEnquiryNo('');
     setCustomerId(result.customer?.matchedId ?? '');
     setShowNew(true);
   }
 
   async function createQuote() {
-    if (!customerId) return;
+    if (!customerId || creating) return;
+    setCreating(true);
+    setNewError(null);
     try {
       const q = await api.post<Quote>('/quotes', { customerId, customerEnquiryNo: customerEnquiryNo || undefined });
       pushRecentCustomer(customerId);
       navigate(`/quotes/${q.id}`, { state: pendingAiExtraction ? { aiExtraction: pendingAiExtraction } : undefined });
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setNewError(errorMessage(e));
+      setCreating(false);
     }
   }
 
@@ -142,6 +135,8 @@ export function QuotesListPage() {
     return (
       q.quoteNo.toLowerCase().includes(needle) ||
       (q.customerEnquiryNo ?? '').toLowerCase().includes(needle) ||
+      shortQuoteNo(q.quoteNo).toLowerCase().includes(needle) ||
+      (q.finalReferenceNo ?? '').toLowerCase().includes(needle) ||
       (q.customer?.name ?? '').toLowerCase().includes(needle)
     );
   });
@@ -151,8 +146,8 @@ export function QuotesListPage() {
       quoteNo: (q) => q.quoteNo,
       customerEnquiryNo: (q) => q.customerEnquiryNo ?? '',
       customer: (q) => q.customer?.name ?? '',
-      currency: (q) => q.currency,
-      status: (q) => q.status,
+      value: (q) => quoteValue(q),
+      status: (q) => QUOTE_STATUSES.indexOf(q.status),
       cvn: (q) => q.finalReferenceNo ?? '',
       lines: (q) => q.lines.length,
       createdBy: (q) => q.createdBy?.name ?? '',
@@ -161,9 +156,6 @@ export function QuotesListPage() {
     'created',
     'desc',
   );
-  // Reset to page 1 whenever the filtered/sorted set changes shape, so a filter that narrows
-  // the list never leaves the view stranded on a now-empty page.
-  useEffect(() => setPage(1), [filterText, filterStatus, filterOwner, sortKey, sortDir]);
   const totalPages = Math.max(1, Math.ceil(sortedQuotes.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pagedQuotes = sortedQuotes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -175,7 +167,7 @@ export function QuotesListPage() {
         {canCreate && (
           <div className="tag-row">
             <button className="btn" onClick={() => setShowAiExtract(true)}>
-              ✨ Create from file / email
+              Create from file / email
             </button>
             <button className="btn primary" onClick={openNew}>
               + New quote
@@ -187,7 +179,7 @@ export function QuotesListPage() {
       {myReturnedCount > 0 && (
         <Alert type="warning">
           {myReturnedCount} of your quote{myReturnedCount === 1 ? ' was' : 's were'} sent back for correction.{' '}
-          <button className="btn small" onClick={() => setFilterStatus('RETURNED')}>
+          <button className="btn small" onClick={() => setParam({ status: 'RETURNED', by: String(user?.id ?? '') })}>
             Show {myReturnedCount === 1 ? 'it' : 'them'}
           </button>
         </Alert>
@@ -196,23 +188,18 @@ export function QuotesListPage() {
         <p className="muted">Loading...</p>
       ) : (
         <>
-      <div className="tag-row" style={{ marginBottom: 14 }}>
-        <input
-          placeholder="Filter by quote no, enquiry no, or customer..."
-          value={filterText}
-          onChange={(e) => setFilterText(e.target.value)}
-          style={{ minWidth: 260 }}
-        />
-        <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+      <div className="filters">
+        <input type="search" placeholder="Quote no., enquiry no. or customer" aria-label="Search quotes" value={filterText} onChange={(e) => setParam({ q: e.target.value })} style={{ width: 300 }} />
+        <select value={filterStatus} onChange={(e) => setParam({ status: e.target.value })} aria-label="Status">
           <option value="">All statuses</option>
-          {STATUS_OPTIONS.map((s) => (
+          {QUOTE_STATUSES.map((s) => (
             <option key={s} value={s}>
               {statusLabel(s)}
             </option>
           ))}
         </select>
         {showOwnerFilter && (
-          <select value={filterOwner} onChange={(e) => setFilterOwner(e.target.value)} aria-label="Created by">
+          <select value={filterOwner} onChange={(e) => setParam({ by: e.target.value })} aria-label="Created by">
             <option value="">{user?.role === 'SENIOR_MERCHANDISER' ? 'Me and my team' : 'All creators'}</option>
             {owners.map(([id, name]) => (
               <option key={id} value={String(id)}>
@@ -223,14 +210,7 @@ export function QuotesListPage() {
           </select>
         )}
         {(filterText || filterStatus || filterOwner) && (
-          <button
-            className="btn small"
-            onClick={() => {
-              setFilterText('');
-              setFilterStatus('');
-              setFilterOwner('');
-            }}
-          >
+          <button className="btn quiet" onClick={() => setParam({ q: '', status: '', by: '' })}>
             Clear filters
           </button>
         )}
@@ -239,37 +219,48 @@ export function QuotesListPage() {
         <table>
           <thead>
             <tr>
-              <SortableTh label="Quote No" sortKey="quoteNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Customer Enquiry No" sortKey="customerEnquiryNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Quote" sortKey="quoteNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Customer" sortKey="customer" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Currency" sortKey="currency" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Enquiry no." sortKey="customerEnquiryNo" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Sets" sortKey="lines" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Value" sortKey="value" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               <SortableTh label="CVN" sortKey="cvn" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Lines" sortKey="lines" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Created by" sortKey="createdBy" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Created" sortKey="created" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
             </tr>
           </thead>
           <tbody>
             {pagedQuotes.map((q) => (
-              <tr key={q.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/quotes/${q.id}`)}>
+              <tr key={q.id} className="clickable" onClick={() => navigate(`/quotes/${q.id}`)}>
                 <td>
-                  <Link to={`/quotes/${q.id}`} onClick={(e) => e.stopPropagation()}>
-                    {q.quoteNo}
+                  <Link to={`/quotes/${q.id}`} title={q.quoteNo} onClick={(e) => e.stopPropagation()}>
+                    {shortQuoteNo(q.quoteNo)}
                   </Link>
                 </td>
-                <td className="muted">{q.customerEnquiryNo || '-'}</td>
                 <td>{q.customer?.name}</td>
-                <td className="muted">{q.currency}</td>
+                <td className="muted">{q.customerEnquiryNo || '-'}</td>
                 <td>
-                  <span className={`badge ${statusBadgeClass(q.status)}`}>{statusLabel(q.status)}</span>
+                  <StatusBadge status={q.status} />
                 </td>
+                <td className="right">{q.lines.length}</td>
+                <td className="right mono">{quoteValue(q) ? money(quoteValue(q), q.currency) : '-'}</td>
                 <td className="mono muted">{q.finalReferenceNo || '-'}</td>
-                <td>{q.lines.length}</td>
                 <td className="muted">{q.createdBy?.name}</td>
-                <td className="muted">{new Date(q.createdAt).toLocaleDateString()}</td>
+                <td className="muted mono">{date(q.createdAt)}</td>
               </tr>
             ))}
+            {pagedQuotes.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={9}>
+                  {quotes.length > 0
+                    ? 'No quotes match these filters.'
+                    : canCreate
+                      ? 'No quotes yet. Start with "+ New quote", or create one from a customer\'s file or e-mail.'
+                      : 'No quotes yet. They appear here once a merchandiser creates one.'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -281,8 +272,8 @@ export function QuotesListPage() {
           </span>
           {totalPages > 1 && (
             <>
-              <button className="btn small" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>
-                &laquo; Prev
+              <button className="btn small" disabled={currentPage === 1} onClick={() => setParam({ page: String(currentPage - 1) })}>
+                Previous
               </button>
               {pageWindow(currentPage, totalPages).map((p, i) =>
                 p === 'ellipsis' ? (
@@ -290,13 +281,13 @@ export function QuotesListPage() {
                     …
                   </span>
                 ) : (
-                  <button key={p} className={`btn small ${p === currentPage ? 'primary' : ''}`} onClick={() => setPage(p)}>
+                  <button key={p} className={`btn small ${p === currentPage ? 'primary' : ''}`} onClick={() => setParam({ page: String(p) })}>
                     {p}
                   </button>
                 ),
               )}
-              <button className="btn small" disabled={currentPage === totalPages} onClick={() => setPage(currentPage + 1)}>
-                Next &raquo;
+              <button className="btn small" disabled={currentPage === totalPages} onClick={() => setParam({ page: String(currentPage + 1) })}>
+                Next
               </button>
             </>
           )}
@@ -306,9 +297,9 @@ export function QuotesListPage() {
       )}
 
       {showNew && (
-        <Modal title="New quote" onClose={() => setShowNew(false)}>
+        <Modal title="New quote" onClose={() => setShowNew(false)} error={newError}>
           <div className="form-grid">
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Customer</label>
               <SearchableSelect
                 value={customerId}
@@ -316,15 +307,15 @@ export function QuotesListPage() {
                 options={customers.map((c) => ({ value: c.id, label: c.name }))}
                 recentValues={recentCustomers}
               />
-            </div>
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
+            </Field>
+            <Field style={{ gridColumn: '1 / -1' }}>
               <label>Customer enquiry no. (optional)</label>
               <input
                 value={customerEnquiryNo}
                 onChange={(e) => setCustomerEnquiryNo(e.target.value)}
                 placeholder="their RFQ / reference number"
               />
-            </div>
+            </Field>
             {customerId && (
               <p className="muted" style={{ gridColumn: '1 / -1', margin: 0 }}>
                 This quote will be priced in{' '}
@@ -349,8 +340,8 @@ export function QuotesListPage() {
             >
               Cancel
             </button>
-            <button className="btn primary" onClick={createQuote} disabled={!customerId}>
-              Create draft
+            <button className="btn primary" onClick={createQuote} disabled={!customerId || creating}>
+              {creating ? 'Creating...' : 'Create draft'}
             </button>
           </div>
         </Modal>

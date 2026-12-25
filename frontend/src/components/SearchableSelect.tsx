@@ -14,6 +14,7 @@ export interface SearchableSelectOption<T extends string | number = number> {
 // Generic over T so it also works for free-text string fields (e.g. Color) via `allowFreeText`,
 // not just numeric master-data ids - see that prop's doc below.
 export function SearchableSelect<T extends string | number = number>({
+  id,
   value,
   onChange,
   options,
@@ -23,6 +24,7 @@ export function SearchableSelect<T extends string | number = number>({
   recentValues,
   allowFreeText,
 }: {
+  id?: string;
   value: T | '';
   onChange: (value: T | '') => void;
   options: SearchableSelectOption<T>[];
@@ -125,6 +127,7 @@ export function SearchableSelect<T extends string | number = number>({
   return (
     <div ref={containerRef} className="searchable-select" style={style}>
       <input
+        id={id}
         ref={inputRef}
         type="text"
         role="combobox"

@@ -8,7 +8,10 @@ export interface CsvColumn {
 }
 
 function escapeCsvValue(value: unknown): string {
-  const str = value == null ? '' : String(value);
+  let str = value == null ? '' : String(value);
+  // A name typed as "=..." or "@..." would run as a formula when the file is opened; a plain figure
+  // such as -3.00% must stay a figure.
+  if (/^[=+@\t]/.test(str) || (str.startsWith('-') && str.length > 1 && !/^-[₹$£€]?[\d,.]+%?$/.test(str))) str = `'${str}`;
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -19,7 +22,8 @@ export function exportRowsToCsv(filename: string, columns: CsvColumn[], rows: Re
   const header = columns.map((c) => escapeCsvValue(c.label)).join(',');
   const lines = rows.map((row) => columns.map((c) => escapeCsvValue(row[c.key])).join(','));
   const csv = [header, ...lines].join('\r\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  // The leading byte-order mark is what makes Excel read the file as UTF-8 - without it ₹ and £ turn to garbage.
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

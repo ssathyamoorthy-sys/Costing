@@ -1,118 +1,276 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
-import { Link } from 'react-router-dom';
-import { api } from '../api';
+import { api, errorMessage } from '../api';
+import { Alert } from '../components/Alert';
+import { StatusBadge } from '../components/StatusBadge';
+import { count, daysAgo, money } from '../lib/format';
+import { quoteValue, shortQuoteNo } from '../lib/quoteStatus';
+import type { Design, Quote, RawMaterial, Role, User } from '../types';
 
-const BLURBS: Record<string, { title: string; desc: string; links: { to: string; label: string }[] }> = {
-  ADMIN: {
-    title: 'Administrator',
-    desc: 'Full access to all masters, quotes, and users.',
-    links: [
-      { to: '/quotes', label: 'View all quotes' },
-      { to: '/raw-materials', label: 'Raw material master' },
-      { to: '/products', label: 'Product master' },
-    ],
-  },
-  SUPERVISOR: {
-    title: 'Supervisor',
-    desc: 'Maintain the product, customer, and general mapping masters, approve raw material rates, and approve or reject quotes submitted by merchandisers.',
-    links: [
-      { to: '/quotes', label: 'Review pending quotes' },
-      { to: '/raw-materials', label: 'Approve raw material rates' },
-      { to: '/products', label: 'Product master' },
-    ],
-  },
-  PURCHASE: {
-    title: 'Purchase',
-    desc: 'Submit and update raw material (yarn) rates with a validity window. New rates need supervisor approval before quotes use them.',
-    links: [{ to: '/raw-materials', label: 'Manage raw material rates' }],
-  },
-  MERCHANDISER: {
-    title: 'Merchandiser',
-    desc: 'Build customer quotes: pick a product and customer, enter size/GSM/qty, and get a live costed price in the customer’s own currency.',
-    links: [{ to: '/quotes', label: 'Create a new quote' }],
-  },
-  DESIGNER: {
-    title: 'Designer',
-    desc: 'Maintain the Product Library: add designs with their photos and specification, import or export the list in Excel, and publish designs so merchandisers can use them in catalogues and quotes.',
-    links: [
-      { to: '/library', label: 'Open the Product Library' },
-      { to: '/library/new', label: 'Add a design' },
-      { to: '/library/import', label: 'Import / export Excel' },
-    ],
-  },
-  SENIOR_MERCHANDISER: {
-    title: 'Senior Merchandiser',
-    desc: 'Build your own customer quotes, and follow the quotes your team of merchandisers creates (view only). You can send a team member’s pending quote back for correction with remarks.',
-    links: [{ to: '/quotes', label: 'View my and my team’s quotes' }],
-  },
-  FINANCE_MANAGER: {
-    title: 'Finance Manager',
-    desc: 'Review approved quotes (full cost and margin visibility), and lock & finalize a quote to generate its CVN once the Purchase Order is on file.',
-    links: [{ to: '/quotes', label: 'View quotes' }],
-  },
+const ACTIONS: Record<Role, { to: string; label: string }[]> = {
+  ADMIN: [{ to: '/quotes', label: 'All quotes' }],
+  SUPERVISOR: [{ to: '/quotes', label: 'All quotes' }],
+  MERCHANDISER: [{ to: '/quotes', label: 'My quotes' }],
+  SENIOR_MERCHANDISER: [{ to: '/quotes', label: "My and my team's quotes" }],
+  FINANCE_MANAGER: [{ to: '/quotes', label: 'All quotes' }],
+  PURCHASE: [{ to: '/raw-materials', label: 'Raw material rates' }],
+  DESIGNER: [
+    { to: '/library/new', label: 'Add a design' },
+    { to: '/library/import', label: 'Import from Excel' },
+    { to: '/library', label: 'Open the library' },
+  ],
 };
 
-interface Counts {
-  pendingQuotes: number;
-  pendingRates: number;
-  incompleteProducts: number;
+const STAGES: { label: string; status: string; tone: string }[] = [
+  { label: 'Draft', status: 'DRAFT', tone: '#8a94a6' },
+  { label: 'Pending approval', status: 'PENDING_APPROVAL', tone: '#d59412' },
+  { label: 'Approved', status: 'APPROVED', tone: '#2c9a50' },
+  { label: 'Sent to customer', status: 'SENT', tone: '#2f86cf' },
+  { label: 'Order received', status: 'CONVERTED_TO_ORDER', tone: '#1b2560' },
+];
+
+// What this person has to act on, most pressing first. Everything else is a click away in the list.
+function waitingFor(user: User, quotes: Quote[]): { title: string; empty: string; quotes: Quote[] } {
+  const mine = quotes.filter((q) => q.createdById === user.id);
+  const by = (list: Quote[], ...statuses: string[]) => statuses.flatMap((s) => list.filter((q) => q.status === s).sort((a, b) => (a.submittedAt ?? a.createdAt).localeCompare(b.submittedAt ?? b.createdAt)));
+  switch (user.role) {
+    case 'SUPERVISOR':
+    case 'ADMIN':
+      return { title: 'Waiting for approval', empty: 'No quotes are waiting for approval.', quotes: by(quotes, 'PENDING_APPROVAL') };
+    case 'SENIOR_MERCHANDISER':
+      return {
+        title: 'Yours to act on, and your team waiting for approval',
+        empty: 'Nothing is waiting on you or your team.',
+        quotes: [...by(mine, 'RETURNED', 'APPROVED', 'DRAFT'), ...by(quotes.filter((q) => q.createdById !== user.id), 'PENDING_APPROVAL')],
+      };
+    case 'FINANCE_MANAGER':
+      return {
+        title: 'Purchase order on file, not yet locked',
+        empty: 'No quote is ready to lock. One appears here when its purchase order has been uploaded.',
+        quotes: quotes.filter((q) => q.purchaseOrderFileName && !q.locked),
+      };
+    default:
+      return { title: 'Yours to act on', empty: 'Nothing is waiting on you.', quotes: by(mine, 'RETURNED', 'APPROVED', 'DRAFT') };
+  }
+}
+
+const SHOWN = 8;
+
+function QuotesDashboard({ user }: { user: User }) {
+  const navigate = useNavigate();
+  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+  const [todo, setTodo] = useState<{ rates: number; products: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const canReview = user.role === 'SUPERVISOR' || user.role === 'ADMIN';
+
+  useEffect(() => {
+    api
+      .get<Quote[]>('/quotes')
+      .then(setQuotes)
+      .catch((e) => setError(errorMessage(e)));
+    if (!canReview) return;
+    Promise.all([api.get<unknown[]>('/raw-materials/rates/pending'), api.get<{ count: number }>('/products/incomplete-count')])
+      .then(([rates, products]) => setTodo({ rates: rates.length, products: products.count }))
+      .catch((e) => setError(errorMessage(e)));
+  }, [canReview]);
+
+  if (error) return <Alert type="error">{error}</Alert>;
+  if (!quotes) return <p className="muted">Loading...</p>;
+
+  const waiting = waitingFor(user, quotes);
+  return (
+    <>
+      <nav className="stages" style={{ '--n': STAGES.length } as CSSProperties} aria-label="Quotes by stage">
+        {STAGES.map((s) => {
+          const n = quotes.filter((q) => q.status === s.status).length;
+          return (
+            <Link key={s.status} to={`/quotes?status=${s.status}`} className={n === 0 ? 'zero' : undefined} style={{ '--tone': s.tone } as CSSProperties}>
+              <div className="n">{n}</div>
+              <div className="what">{s.label}</div>
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="dash-grid">
+        <section className="panel">
+          <div className="panel-head">
+            <h3>{waiting.title}</h3>
+            {waiting.quotes.length > SHOWN && (
+              <Link to={canReview ? '/quotes?status=PENDING_APPROVAL' : '/quotes'}>
+                {canReview ? `All ${waiting.quotes.length}` : 'See all'}
+              </Link>
+            )}
+          </div>
+          {waiting.quotes.length === 0 ? (
+            <p className="muted" style={{ margin: 0 }}>
+              {waiting.empty}
+            </p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Quote</th>
+                  <th>Customer</th>
+                  {canReview ? <th>From</th> : <th>Status</th>}
+                  <th className="right">Value</th>
+                  <th className="right">{canReview ? 'Submitted' : 'Since'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {waiting.quotes.slice(0, SHOWN).map((q) => (
+                  <tr key={q.id} className="clickable" onClick={() => navigate(`/quotes/${q.id}`)}>
+                    <td>
+                      <Link to={`/quotes/${q.id}`} title={q.quoteNo} onClick={(e) => e.stopPropagation()}>
+                        {shortQuoteNo(q.quoteNo)}
+                      </Link>
+                    </td>
+                    <td>{q.customer?.name}</td>
+                    <td>{canReview ? q.createdBy?.name : <StatusBadge status={q.status} />}</td>
+                    <td className="right mono">{quoteValue(q) ? money(quoteValue(q), q.currency) : 'Not priced'}</td>
+                    <td className="right muted">{daysAgo(q.submittedAt ?? q.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        {canReview && todo && (
+          <section className="panel">
+            <div className="panel-head">
+              <h3>Masters to check</h3>
+            </div>
+            {todo.rates + todo.products === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>
+                Every rate is approved and every product can be costed.
+              </p>
+            ) : (
+              <ul className="todo">
+                {todo.rates > 0 && (
+                  <li>
+                    <Link to="/raw-materials">
+                      <span className="t">Raw material rates to approve</span>
+                      <span className="n">{todo.rates}</span>
+                    </Link>
+                  </li>
+                )}
+                {todo.products > 0 && (
+                  <li>
+                    <Link to="/products">
+                      <span className="t">Products missing cost inputs</span>
+                      <span className="n">{todo.products}</span>
+                    </Link>
+                  </li>
+                )}
+              </ul>
+            )}
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+function PurchaseDashboard() {
+  const [materials, setMaterials] = useState<RawMaterial[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .get<RawMaterial[]>('/raw-materials')
+      .then(setMaterials)
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
+  if (error) return <Alert type="error">{error}</Alert>;
+  if (!materials) return <p className="muted">Loading...</p>;
+
+  const overdue = materials.filter((m) => !m.currentRate || m.currentRate.isStale);
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h3>Rates to renew</h3>
+      </div>
+      {overdue.length === 0 ? (
+        <p className="muted" style={{ margin: 0 }}>
+          All {count(materials.length, 'raw material')} have a rate that is valid today. A new rate needs a Supervisor's approval before quotes use it.
+        </p>
+      ) : (
+        <ul className="todo">
+          {overdue.map((m) => (
+            <li key={m.id}>
+              <Link to="/raw-materials">
+                <span className="t">{m.description ? `${m.code}, ${m.description}` : m.code}</span>
+                <span className="muted">{m.currentRate ? `${money(m.currentRate.pricePerKg, 'INR')}/kg has expired` : 'No rate yet'}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function DesignerDashboard() {
+  const [designs, setDesigns] = useState<Design[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .get<Design[]>('/designs')
+      .then(setDesigns)
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
+  if (error) return <Alert type="error">{error}</Alert>;
+  if (!designs) return <p className="muted">Loading...</p>;
+
+  const drafts = designs.filter((d) => d.status !== 'PUBLISHED');
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h3>Drafts</h3>
+        <span className="muted">
+          {count(designs.length, 'design')} in the library, {designs.length - drafts.length} published
+        </span>
+      </div>
+      {drafts.length === 0 ? (
+        <p className="muted" style={{ margin: 0 }}>
+          Every design is published. Merchandisers can use them in catalogues and quotes.
+        </p>
+      ) : (
+        <ul className="todo">
+          {drafts.slice(0, 12).map((d) => (
+            <li key={d.id}>
+              <Link to={`/library/${d.id}`}>
+                <span className="t">
+                  {d.code}, {d.name}
+                </span>
+                <span className="muted">{d.photoIds.length === 0 ? 'Needs photos' : 'Waiting for a Supervisor to publish it'}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 export function Dashboard() {
   const { user } = useAuth();
-  const [counts, setCounts] = useState<Counts | null>(null);
-  const canReview = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-
-  useEffect(() => {
-    if (!canReview) return;
-    Promise.all([
-      api.get<{ pendingApproval: number }>('/quotes/counts'),
-      api.get<unknown[]>('/raw-materials/rates/pending'),
-      api.get<{ count: number }>('/products/incomplete-count'),
-    ])
-      .then(([quoteCounts, pendingRates, productCounts]) => {
-        setCounts({ pendingQuotes: quoteCounts.pendingApproval, pendingRates: pendingRates.length, incompleteProducts: productCounts.count });
-      })
-      .catch(() => {});
-  }, [canReview]);
-
   if (!user) return null;
-  const blurb = BLURBS[user.role];
 
   return (
     <div>
-      <div className="panel">
-        <h2 style={{ marginTop: 0 }}>Welcome, {user.name}</h2>
-        <p className="muted">{blurb.desc}</p>
-        <div className="tag-row" style={{ marginTop: 16 }}>
-          {blurb.links.map((l, i) => (
+      <div className="toolbar">
+        <h2>Welcome, {user.name}</h2>
+        <div className="tag-row">
+          {ACTIONS[user.role].map((l, i) => (
             <Link key={l.to} to={l.to} className={`btn${i === 0 ? ' primary' : ''}`}>
               {l.label}
             </Link>
           ))}
         </div>
       </div>
-
-      {canReview && counts && (
-        <div className="panel">
-          <h3 style={{ marginTop: 0 }}>Needs your attention</h3>
-          <div className="highlight-stats">
-            <Link to="/quotes" className={`stat-tile${counts.pendingQuotes === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
-              <div className="stat-label">Quotes pending approval</div>
-              <div className="stat-value">{counts.pendingQuotes}</div>
-            </Link>
-            <Link to="/raw-materials" className={`stat-tile${counts.pendingRates === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
-              <div className="stat-label">Raw material rates to approve</div>
-              <div className="stat-value">{counts.pendingRates}</div>
-            </Link>
-            <Link to="/products" className={`stat-tile${counts.incompleteProducts === 0 ? ' is-zero' : ''}`} style={{ textDecoration: 'none' }}>
-              <div className="stat-label">Products missing cost inputs</div>
-              <div className="stat-value">{counts.incompleteProducts}</div>
-            </Link>
-          </div>
-        </div>
-      )}
+      {user.role === 'PURCHASE' ? <PurchaseDashboard /> : user.role === 'DESIGNER' ? <DesignerDashboard /> : <QuotesDashboard user={user} />}
     </div>
   );
 }

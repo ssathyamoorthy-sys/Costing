@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import { isMerchandisingRole, type Customer, type QuoteTemplate, type QuoteTemplateGroup, type QuoteTemplateGroupSummary, type QuoteTemplateSummary } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -7,10 +7,11 @@ import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { date } from '../lib/format';
+import { itemSize } from '../lib/itemSize';
+import { Field } from '../components/Field';
 
-function templateSizeLabel(item: { lengthCm: number; widthCm: number; fabricConsumptionSqm?: number | null }) {
-  return item.fabricConsumptionSqm ? `${item.fabricConsumptionSqm} sqm fabric` : `${item.widthCm}x${item.lengthCm}cm`;
-}
 
 export function TemplatesPage() {
   const { user } = useAuth();
@@ -20,6 +21,8 @@ export function TemplatesPage() {
   const [customerId, setCustomerId] = useState<number | ''>('');
   const [templates, setTemplates] = useState<QuoteTemplateSummary[]>([]);
   const [groups, setGroups] = useState<QuoteTemplateGroupSummary[]>([]);
+  const [loadedFor, setLoadedFor] = useState<number | null>(null);
+  const saving = useAction();
   const [error, setError] = useState<string | null>(null);
 
   const [renaming, setRenaming] = useState<{ kind: 'template' | 'group'; id: number } | null>(null);
@@ -31,21 +34,37 @@ export function TemplatesPage() {
   const [confirmDelete, setConfirmDelete] = useState<{ message: string; onConfirm: () => void } | null>(null);
 
   useEffect(() => {
-    api.get<Customer[]>('/customers').then(setCustomers);
+    api
+      .get<Customer[]>('/customers')
+      .then(setCustomers)
+      .catch((e) => setError(errorMessage(e)));
   }, []);
 
   function load() {
     if (!customerId) return;
-    api
-      .get<QuoteTemplateSummary[]>(`/quote-templates?customerId=${customerId}&standaloneOnly=true`)
-      .then(setTemplates)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
-    api
-      .get<QuoteTemplateGroupSummary[]>(`/quote-template-groups?customerId=${customerId}`)
-      .then(setGroups)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    let current = true; // a slow answer for a customer no longer chosen must not replace the new one's list
+    Promise.all([
+      api.get<QuoteTemplateSummary[]>(`/quote-templates?customerId=${customerId}&standaloneOnly=true`),
+      api.get<QuoteTemplateGroupSummary[]>(`/quote-template-groups?customerId=${customerId}`),
+    ])
+      .then(([t, g]) => {
+        if (!current) return;
+        setTemplates(t);
+        setGroups(g);
+        setLoadedFor(customerId);
+      })
+      .catch((e) => current && setError(errorMessage(e)));
+    return () => {
+      current = false;
+    };
   }
-  useEffect(load, [customerId]);
+  useEffect(() => {
+    setError(null);
+    setExpanded(null);
+    setRenaming(null);
+    return load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerId]);
 
   const sortableTemplates = useSortableTable(templates, {
     name: (t) => t.name,
@@ -68,15 +87,15 @@ export function TemplatesPage() {
   }
 
   async function saveRename() {
-    if (!renaming) return;
+    if (!renaming || !renameInput.trim()) return;
     setError(null);
     try {
       const path = renaming.kind === 'template' ? `/quote-templates/${renaming.id}` : `/quote-template-groups/${renaming.id}`;
-      await api.put(path, { name: renameInput });
+      await api.put(path, { name: renameInput.trim() });
       setRenaming(null);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -89,7 +108,7 @@ export function TemplatesPage() {
       if (expanded?.kind === 'template' && expanded.id === id) setExpanded(null);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -102,38 +121,40 @@ export function TemplatesPage() {
       if (expanded?.kind === 'group' && expanded.id === id) setExpanded(null);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
-  async function toggleExpandTemplate(id: number) {
+  function toggleExpandTemplate(id: number) {
     if (expanded?.kind === 'template' && expanded.id === id) {
       setExpanded(null);
       return;
     }
-    const t = await api.get<QuoteTemplate>(`/quote-templates/${id}`);
-    setExpandedTemplate(t);
-    setExpanded({ kind: 'template', id });
+    saving.run(async () => {
+      setExpandedTemplate(await api.get<QuoteTemplate>(`/quote-templates/${id}`));
+      setExpanded({ kind: 'template', id });
+    });
   }
 
-  async function toggleExpandGroup(id: number) {
+  function toggleExpandGroup(id: number) {
     if (expanded?.kind === 'group' && expanded.id === id) {
       setExpanded(null);
       return;
     }
-    const g = await api.get<QuoteTemplateGroup>(`/quote-template-groups/${id}`);
-    setExpandedGroup(g);
-    setExpanded({ kind: 'group', id });
+    saving.run(async () => {
+      setExpandedGroup(await api.get<QuoteTemplateGroup>(`/quote-template-groups/${id}`));
+      setExpanded({ kind: 'group', id });
+    });
   }
 
   function templateContents(t: QuoteTemplate) {
     return (
-      <div className="panel" style={{ marginTop: 8, background: 'var(--bg)' }}>
+      <div className="template-contents">
         {t.segments.map((seg, i) => (
           <div key={i} style={{ marginBottom: 10 }}>
             <strong style={{ fontSize: 13 }}>
               {seg.product?.code}
-              {seg.product?.name ? ` - ${seg.product.name}` : ''}
+              {seg.product?.name ? `, ${seg.product.name}` : ''}
             </strong>
             <div className="muted" style={{ fontSize: 12, margin: '4px 0' }}>
               Yarn: {seg.yarnComponents.map((y) => `${y.slot} ${y.mixingPct}%`).join(', ')}
@@ -144,14 +165,14 @@ export function TemplatesPage() {
                   <th>Item</th>
                   <th>Size</th>
                   <th className="right">GSM</th>
-                  <th className="right">Qty/Set</th>
+                  <th className="right">Pieces per set</th>
                 </tr>
               </thead>
               <tbody>
                 {seg.items.map((item, ii) => (
                   <tr key={ii}>
                     <td>{item.itemType?.name}</td>
-                    <td>{templateSizeLabel(item)}</td>
+                    <td>{itemSize(item)}</td>
                     <td className="right mono">{item.gsm}</td>
                     <td className="right mono">{item.qtyPerSet}</td>
                   </tr>
@@ -167,40 +188,40 @@ export function TemplatesPage() {
   return (
     <div>
       <div className="toolbar">
-        <h2>Quote Templates</h2>
+        <h2>Quote templates</h2>
       </div>
-      {error && <Alert type="error">{error}</Alert>}
-      <p className="muted" style={{ marginTop: -6 }}>
-        Saved recipes are per customer. Rename or delete them here; to change a template's actual recipe (yarn,
-        items, pricing), build it correctly on a live quote and use "Save as template" with the same name again -
-        you'll be offered the option to overwrite it.
+      {(error ?? saving.error) && <Alert type="error">{error ?? saving.error}</Alert>}
+      <p className="muted" style={{ marginTop: 0 }}>
+        Sets saved from earlier quotes, kept for each customer. Rename or delete them here. To change what is in one, set it up on a quote and use "Save
+        as template" with the same name.
       </p>
 
-      <div className="panel">
-        <div className="field" style={{ maxWidth: 360 }}>
+      <div className="filters">
+        <Field style={{ width: 320 }}>
           <label>Customer</label>
-          <SearchableSelect<number> value={customerId} onChange={setCustomerId} options={customers.map((c) => ({ value: c.id, label: c.name }))} />
-        </div>
+          <SearchableSelect<number> value={customerId} onChange={setCustomerId} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="Choose a customer" />
+        </Field>
       </div>
 
-      {customerId && (
+      {customerId && loadedFor !== customerId && !error && <p className="muted">Loading...</p>}
+      {customerId && loadedFor === customerId && (
         <>
           <div className="panel">
-            <h3 style={{ marginTop: 0 }}>Single-set templates</h3>
+            <h3>One set</h3>
             <table>
               <thead>
                 <tr>
                   <SortableTh label="Name" sortKey="name" activeKey={sortableTemplates.sortKey} dir={sortableTemplates.sortDir} onSort={sortableTemplates.toggleSort} />
-                  <SortableTh label="Color" sortKey="color" activeKey={sortableTemplates.sortKey} dir={sortableTemplates.sortDir} onSort={sortableTemplates.toggleSort} />
+                  <SortableTh label="Colour" sortKey="color" activeKey={sortableTemplates.sortKey} dir={sortableTemplates.sortDir} onSort={sortableTemplates.toggleSort} />
                   <SortableTh
-                    label="Article Ref"
+                    label="Article ref."
                     sortKey="articleRef"
                     activeKey={sortableTemplates.sortKey}
                     dir={sortableTemplates.sortDir}
                     onSort={sortableTemplates.toggleSort}
                   />
                   <SortableTh
-                    label="Qty Sets"
+                    label="Sets"
                     sortKey="qtySets"
                     activeKey={sortableTemplates.sortKey}
                     dir={sortableTemplates.sortDir}
@@ -250,14 +271,14 @@ export function TemplatesPage() {
                       <td className="muted">{t.articleRef}</td>
                       <td className="right mono">{t.qtySets}</td>
                       <td className="muted">{t.createdBy?.name}</td>
-                      <td className="muted">{new Date(t.createdAt).toLocaleDateString()}</td>
+                      <td className="muted">{date(t.createdAt)}</td>
                       {canEdit && (
                         <td className="right">
                           <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
                             <button className="btn small" onClick={() => startRename('template', t.id, t.name)}>
                               Rename
                             </button>
-                            <button className="btn small danger" onClick={() => deleteTemplate(t.id, t.name)}>
+                            <button className="btn small danger-ghost" onClick={() => deleteTemplate(t.id, t.name)}>
                               Delete
                             </button>
                           </div>
@@ -273,8 +294,8 @@ export function TemplatesPage() {
                 ))}
                 {templates.length === 0 && (
                   <tr>
-                    <td colSpan={canEdit ? 7 : 6} className="muted">
-                      No single-set templates saved for this customer yet.
+                    <td colSpan={canEdit ? 7 : 6} className="empty">
+                      None saved for this customer yet. Use "Save as template" on a set in a quote.
                     </td>
                   </tr>
                 )}
@@ -283,7 +304,7 @@ export function TemplatesPage() {
           </div>
 
           <div className="panel">
-            <h3 style={{ marginTop: 0 }}>Whole-quote recipes</h3>
+            <h3>Whole quotes</h3>
             <table>
               <thead>
                 <tr>
@@ -337,14 +358,14 @@ export function TemplatesPage() {
                       </td>
                       <td className="right mono">{g.setCount}</td>
                       <td className="muted">{g.createdBy?.name}</td>
-                      <td className="muted">{new Date(g.createdAt).toLocaleDateString()}</td>
+                      <td className="muted">{date(g.createdAt)}</td>
                       {canEdit && (
                         <td className="right">
                           <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
                             <button className="btn small" onClick={() => startRename('group', g.id, g.name)}>
                               Rename
                             </button>
-                            <button className="btn small danger" onClick={() => deleteGroup(g.id, g.name)}>
+                            <button className="btn small danger-ghost" onClick={() => deleteGroup(g.id, g.name)}>
                               Delete
                             </button>
                           </div>
@@ -367,8 +388,8 @@ export function TemplatesPage() {
                 ))}
                 {groups.length === 0 && (
                   <tr>
-                    <td colSpan={canEdit ? 5 : 4} className="muted">
-                      No whole-quote recipes saved for this customer yet.
+                    <td colSpan={canEdit ? 5 : 4} className="empty">
+                      None saved for this customer yet.
                     </td>
                   </tr>
                 )}

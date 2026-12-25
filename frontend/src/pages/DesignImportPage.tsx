@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ApiError, openBinary, uploadDesignPhoto, uploadFile, api } from '../api';
+import { ApiError, openBinary, uploadDesignPhoto, uploadFile, api, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { canEditLibrary, canManageLibrary } from '../types';
@@ -137,7 +137,7 @@ export function DesignImportPage() {
         <p className="muted" style={{ marginTop: 0 }}>
           It contains every design in the library (an empty library gives a blank template), plus a Help sheet explaining each column.
         </p>
-        <button className="btn" onClick={() => openBinary('/designs/export.xlsx', 'design-library.xlsx')}>
+        <button className="btn" onClick={() => openBinary('/designs/export.xlsx', 'design-library.xlsx').catch((e) => setExcelError(errorMessage(e)))}>
           Download design-library.xlsx
         </button>
       </div>

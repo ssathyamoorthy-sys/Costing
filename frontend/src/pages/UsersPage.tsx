@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import { ROLE_LABELS, type Role } from '../types';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { Field } from '../components/Field';
 
 interface ManagedUser {
   id: number;
@@ -41,10 +43,12 @@ export function UsersPage() {
 
   const [resetFor, setResetFor] = useState<ManagedUser | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [deactivating, setDeactivating] = useState<ManagedUser | null>(null);
+  const saving = useAction();
 
   function load() {
     if (!isAdmin) return;
-    api.get<ManagedUser[]>('/users').then(setUsers).catch((e) => setError(e.message));
+    api.get<ManagedUser[]>('/users').then(setUsers).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, [isAdmin]);
 
@@ -52,20 +56,22 @@ export function UsersPage() {
     username: (u) => u.username,
     name: (u) => u.name,
     email: (u) => u.email ?? '',
-    role: (u) => u.role,
+    role: (u) => ROLE_LABELS[u.role],
     active: (u) => (u.active ? 1 : 0),
   });
 
   if (!isAdmin) {
-    return (
-      <div className="panel">
-        <p className="muted">This page is Admin-only.</p>
-      </div>
-    );
+    return <Alert type="error">Only an Admin can manage users.</Alert>;
   }
 
-  async function createUser() {
-    try {
+  function begin() {
+    setError(null);
+    setSuccess(null);
+    saving.setError(null);
+  }
+
+  function createUser() {
+    saving.run(async () => {
       await api.post('/users', {
         username: newUsername,
         name: newName,
@@ -74,6 +80,7 @@ export function UsersPage() {
         managerId: newRole === 'MERCHANDISER' && newManagerId !== '' ? newManagerId : undefined,
         password: newPassword,
       });
+      setSuccess(`${newName} can now sign in as ${newUsername}.`);
       setNewForm(false);
       setNewUsername('');
       setNewName('');
@@ -81,28 +88,28 @@ export function UsersPage() {
       setNewRole('MERCHANDISER');
       setNewManagerId('');
       setNewPassword('');
-      setSuccess('User created.');
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
   async function updateRole(u: ManagedUser, role: Role) {
+    begin();
     try {
       await api.put(`/users/${u.id}`, { role });
+      setSuccess(`${u.name} is now ${ROLE_LABELS[role]}.`);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
   async function updateManager(u: ManagedUser, managerId: number | null) {
+    begin();
     try {
       await api.put(`/users/${u.id}`, { managerId });
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -112,35 +119,39 @@ export function UsersPage() {
   const teamSize = (managerId: number) => users.filter((u) => u.managerId === managerId && u.active).length;
 
   async function toggleActive(u: ManagedUser) {
+    begin();
     try {
       await api.put(`/users/${u.id}`, { active: !u.active });
+      setSuccess(u.active ? `${u.name} can no longer sign in.` : `${u.name} can sign in again.`);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
-  async function doResetPassword() {
+  function doResetPassword() {
     if (!resetFor) return;
-    try {
+    saving.run(async () => {
       await api.post(`/users/${resetFor.id}/reset-password`, { newPassword: resetPassword });
-      setSuccess(`Password reset for ${resetFor.username}.`);
+      setSuccess(`Password reset for ${resetFor.username}. Tell them the new one in person.`);
       setResetFor(null);
       setResetPassword('');
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
   return (
     <div>
       <div className="toolbar">
-        <h2>User Rights</h2>
-        <button className="btn primary" onClick={() => setNewForm(true)}>
+        <h2>Users and rights</h2>
+        <button className="btn primary" onClick={() => {
+            begin();
+            setNewForm(true);
+          }}
+        >
           + Add user
         </button>
       </div>
-      <p className="muted">Create accounts, change roles, deactivate access, and reset passwords.</p>
+      <p className="muted">Who can sign in, and what each person may do.</p>
       {error && <Alert type="error">{error}</Alert>}
       {success && <Alert type="success">{success}</Alert>}
 
@@ -154,7 +165,7 @@ export function UsersPage() {
               <SortableTh label="Role" sortKey="role" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Reports to</th>
               <SortableTh label="Status" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <th className="right">Action</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -164,7 +175,7 @@ export function UsersPage() {
                 <td>{u.name}</td>
                 <td className="muted">{u.email || '-'}</td>
                 <td>
-                  <select value={u.role} onChange={(e) => updateRole(u, e.target.value as Role)} disabled={u.id === me?.id}>
+                  <select aria-label={`Role of ${u.username}`} value={u.role} onChange={(e) => updateRole(u, e.target.value as Role)} disabled={u.id === me?.id}>
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
                         {ROLE_LABELS[r]}
@@ -179,7 +190,7 @@ export function UsersPage() {
                       value={u.managerId ?? ''}
                       onChange={(e) => updateManager(u, e.target.value === '' ? null : Number(e.target.value))}
                     >
-                      <option value="">- no manager -</option>
+                      <option value="">No manager</option>
                       {managers.map((m) => (
                         <option key={m.id} value={m.id} disabled={m.id !== u.managerId && teamSize(m.id) >= MAX_TEAM_SIZE}>
                           {m.name} ({teamSize(m.id)}/{MAX_TEAM_SIZE})
@@ -196,10 +207,15 @@ export function UsersPage() {
                   <span className={`badge ${u.active ? 'approved' : 'rejected'}`}>{u.active ? 'Active' : 'Inactive'}</span>
                 </td>
                 <td className="right">
-                  <button className="btn small" style={{ marginRight: 6 }} onClick={() => setResetFor(u)}>
+                  <button className="btn small" style={{ marginRight: 6 }} onClick={() => {
+                      begin();
+                      setResetPassword('');
+                      setResetFor(u);
+                    }}
+                  >
                     Reset password
                   </button>
-                  <button className="btn small" disabled={u.id === me?.id} onClick={() => toggleActive(u)}>
+                  <button className="btn small" disabled={u.id === me?.id} onClick={() => (u.active ? setDeactivating(u) : toggleActive(u))}>
                     {u.active ? 'Deactivate' : 'Activate'}
                   </button>
                 </td>
@@ -210,21 +226,21 @@ export function UsersPage() {
       </div>
 
       {newForm && (
-        <Modal title="New user" onClose={() => setNewForm(false)}>
+        <Modal title="New user" onClose={() => setNewForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Username</label>
-              <input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="e.g. jsmith" />
-            </div>
-            <div className="field">
+              <input value={newUsername} onChange={(e) => setNewUsername(e.target.value)} placeholder="e.g. kavitha" autoCapitalize="none" autoComplete="off" />
+            </Field>
+            <Field>
               <label>Full name</label>
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. John Smith" />
-            </div>
-            <div className="field">
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Kavitha R" />
+            </Field>
+            <Field>
               <label>Email (optional)</label>
-              <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="e.g. jsmith@adwaithlakshmi.in" />
-            </div>
-            <div className="field">
+              <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} type="email" placeholder="For approval notices" />
+            </Field>
+            <Field>
               <label>Role</label>
               <select value={newRole} onChange={(e) => setNewRole(e.target.value as Role)}>
                 {ROLES.map((r) => (
@@ -233,50 +249,70 @@ export function UsersPage() {
                   </option>
                 ))}
               </select>
-            </div>
+            </Field>
             {newRole === 'MERCHANDISER' && (
-              <div className="field">
+              <Field>
                 <label>Reports to (optional)</label>
                 <select value={newManagerId} onChange={(e) => setNewManagerId(e.target.value === '' ? '' : Number(e.target.value))}>
-                  <option value="">- no manager -</option>
+                  <option value="">No manager</option>
                   {managers.map((m) => (
                     <option key={m.id} value={m.id} disabled={teamSize(m.id) >= MAX_TEAM_SIZE}>
                       {m.name} ({teamSize(m.id)}/{MAX_TEAM_SIZE})
                     </option>
                   ))}
                 </select>
-              </div>
+              </Field>
             )}
-            <div className="field">
+            <Field>
               <label>Temporary password</label>
-              <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" />
-            </div>
+              <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 8 characters" />
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setNewForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={createUser}>
-              Create
+            <button className="btn primary" onClick={createUser} disabled={saving.busy || !newUsername.trim() || !newName.trim() || newPassword.length < 8}>
+              Create user
             </button>
           </div>
         </Modal>
       )}
 
       {resetFor && (
-        <Modal title={`Reset password for ${resetFor.username}`} onClose={() => setResetFor(null)}>
+        <Modal title={`Reset password for ${resetFor.username}`} onClose={() => setResetFor(null)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>New password</label>
-              <input type="password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} placeholder="At least 8 characters" />
-            </div>
+              <input type="password" autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} placeholder="At least 8 characters" />
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setResetFor(null)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={doResetPassword}>
-              Reset
+            <button className="btn primary" onClick={doResetPassword} disabled={saving.busy || resetPassword.length < 8}>
+              Reset password
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {deactivating && (
+        <Modal title={`Deactivate ${deactivating.name}?`} onClose={() => setDeactivating(null)}>
+          <p style={{ marginTop: 0 }}>They are signed out at once and can't sign in again until you activate them. Their quotes stay as they are.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setDeactivating(null)}>
+              Cancel
+            </button>
+            <button
+              className="btn danger"
+              onClick={() => {
+                toggleActive(deactivating);
+                setDeactivating(null);
+              }}
+            >
+              Deactivate
             </button>
           </div>
         </Modal>

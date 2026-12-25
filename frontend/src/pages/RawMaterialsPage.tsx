@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type { RawMaterial, RawMaterialRate } from '../types';
 import { useAuth } from '../AuthContext';
 import { Alert } from '../components/Alert';
@@ -7,6 +7,10 @@ import { Modal } from '../components/Modal';
 import { ImportExportBar } from '../components/ImportExportBar';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
+import { useAction } from '../hooks/useAction';
+import { count, date, dayInput, money } from '../lib/format';
+import { Field } from '../components/Field';
+import { NumberInput } from '../components/NumberInput';
 
 export function RawMaterialsPage() {
   const { user } = useAuth();
@@ -26,69 +30,74 @@ export function RawMaterialsPage() {
 
   const [rateForm, setRateForm] = useState<{ materialId: number; code: string } | null>(null);
   const [price, setPrice] = useState(0);
-  const [validFrom, setValidFrom] = useState(new Date().toISOString().slice(0, 10));
+  const [validFrom, setValidFrom] = useState(dayInput());
   const [validTo, setValidTo] = useState('');
   const [filterText, setFilterText] = useState('');
+  const saving = useAction();
   const [rejectDialog, setRejectDialog] = useState<{ rateId: number; reasonInput: string } | null>(null);
 
   function load() {
-    api.get<RawMaterial[]>('/raw-materials').then(setMaterials).catch((e) => setError(e.message));
+    api.get<RawMaterial[]>('/raw-materials').then(setMaterials).catch((e) => setError(errorMessage(e)));
     if (isSupervisor) {
-      api.get<RawMaterialRate[]>('/raw-materials/rates/pending').then(setPending).catch(() => {});
+      api
+        .get<RawMaterialRate[]>('/raw-materials/rates/pending')
+        .then(setPending)
+        .catch((e) => setError(errorMessage(e)));
     }
   }
   useEffect(load, [isSupervisor]);
 
-  async function addMaterial() {
-    try {
+  // Clears what the last action left on the page, so an old "submitted" never sits above a new error.
+  function begin() {
+    setError(null);
+    setSuccess(null);
+    saving.setError(null);
+  }
+
+  function addMaterial() {
+    saving.run(async () => {
       await api.post('/raw-materials', { code: materialCode, description: materialDesc || undefined });
       setNewMaterialForm(false);
       setMaterialCode('');
       setMaterialDesc('');
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
-  async function saveEditMaterial() {
+  function saveEditMaterial() {
     if (!editMaterial) return;
-    try {
+    saving.run(async () => {
       await api.put(`/raw-materials/${editMaterial.id}`, { code: editMaterial.code, description: editMaterial.description || undefined });
       setEditMaterial(null);
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
-  async function submitRate() {
+  function submitRate() {
     if (!rateForm) return;
-    try {
+    saving.run(async () => {
       await api.post(`/raw-materials/${rateForm.materialId}/rates`, {
         pricePerKg: price,
-        validFrom: new Date(validFrom).toISOString(),
-        validTo: validTo ? new Date(validTo).toISOString() : null,
+        validFrom,
+        validTo: validTo || null,
       });
-      setSuccess(`Rate submitted for ${rateForm.code} - awaiting supervisor approval.`);
+      setSuccess(`New rate for ${rateForm.code} submitted. Quotes keep using the current rate until a Supervisor approves it.`);
       setRateForm(null);
-      setPrice(0);
-      setValidTo('');
       load();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-    }
+    });
   }
 
   async function approve(rateId: number) {
+    begin();
     try {
       await api.post(`/raw-materials/rates/${rateId}/approve`);
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
   function reject(rateId: number) {
+    begin();
     setRejectDialog({ rateId, reasonInput: '' });
   }
   async function doReject(rateId: number, reason: string | undefined) {
@@ -96,7 +105,7 @@ export function RawMaterialsPage() {
       await api.post(`/raw-materials/rates/${rateId}/reject`, { reason });
       load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -115,9 +124,9 @@ export function RawMaterialsPage() {
   return (
     <div>
       <div className="toolbar">
-        <h2>Raw Material Master</h2>
+        <h2>Raw materials</h2>
         {isSupervisor && (
-          <button className="btn primary" onClick={() => setNewMaterialForm(true)}>
+          <button className="btn primary" onClick={() => { begin(); setNewMaterialForm(true); }}>
             + Add raw material
           </button>
         )}
@@ -137,31 +146,31 @@ export function RawMaterialsPage() {
 
       {isSupervisor && pending.length > 0 && (
         <div className="panel">
-          <h3 style={{ marginTop: 0 }}>
-            Pending approval <span className="badge pending">{pending.length}</span>
-          </h3>
+          <h3>{count(pending.length, 'rate')} waiting for approval</h3>
           <table>
             <thead>
               <tr>
                 <th>Material</th>
-                <th className="right">Price/Kg</th>
-                <th>Valid From</th>
+                <th className="right">Now</th>
+                <th className="right">New rate per kg</th>
+                <th>From</th>
                 <th>Submitted by</th>
-                <th className="right">Action</th>
+                <th />
               </tr>
             </thead>
             <tbody>
               {pending.map((r) => (
                 <tr key={r.id}>
-                  <td>{(r as any).rawMaterial?.code}</td>
-                  <td className="right mono">₹{r.pricePerKg}</td>
-                  <td>{new Date(r.validFrom).toLocaleDateString()}</td>
+                  <td>{r.rawMaterial?.code}</td>
+                  <td className="right mono muted">{money(materials.find((m) => m.id === r.rawMaterialId)?.currentRate?.pricePerKg, 'INR')}</td>
+                  <td className="right mono">{money(r.pricePerKg, 'INR')}</td>
+                  <td>{date(r.validFrom)}</td>
                   <td className="muted">{r.enteredBy?.name}</td>
                   <td className="right">
                     <button className="btn small success" onClick={() => approve(r.id)} style={{ marginRight: 6 }}>
                       Approve
                     </button>
-                    <button className="btn small danger" onClick={() => reject(r.id)}>
+                    <button className="btn small danger-ghost" onClick={() => reject(r.id)}>
                       Reject
                     </button>
                   </td>
@@ -172,8 +181,8 @@ export function RawMaterialsPage() {
         </div>
       )}
 
-      <div className="tag-row" style={{ marginBottom: 14 }}>
-        <input placeholder="Filter by code or description..." value={filterText} onChange={(e) => setFilterText(e.target.value)} style={{ minWidth: 260 }} />
+      <div className="filters">
+        <input type="search" placeholder="Code or description" aria-label="Search raw materials" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
       </div>
       <div className="panel">
         <table>
@@ -181,10 +190,9 @@ export function RawMaterialsPage() {
             <tr>
               <SortableTh label="Code" sortKey="code" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Description" sortKey="description" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Current Rate/Kg" sortKey="rate" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Valid From" sortKey="validFrom" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <th></th>
-              {(isPurchase || isSupervisor) && <th className="right">Action</th>}
+              <SortableTh label="Rate per kg" sortKey="rate" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+              <SortableTh label="Valid from" sortKey="validFrom" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              {(isPurchase || isSupervisor) && <th />}
             </tr>
           </thead>
           <tbody>
@@ -192,16 +200,17 @@ export function RawMaterialsPage() {
               <tr key={m.id}>
                 <td>{m.code}</td>
                 <td className="muted">{m.description}</td>
-                <td className="right mono">{m.currentRate ? `₹${m.currentRate.pricePerKg}` : <span className="muted">no rate</span>}</td>
-                <td>{m.currentRate ? new Date(m.currentRate.validFrom).toLocaleDateString() : '-'}</td>
-                <td>{m.currentRate?.isStale && <span className="badge pending">expired - using last rate</span>}</td>
+                <td className="right mono">{m.currentRate ? money(m.currentRate.pricePerKg, 'INR') : <span className="badge rejected">No rate</span>}</td>
+                <td>
+                  {date(m.currentRate?.validFrom)} {m.currentRate?.isStale && <span className="badge pending">Expired, still in use</span>}
+                </td>
                 {(isPurchase || isSupervisor) && (
                   <td className="right">
                     {isSupervisor && (
                       <button
                         className="btn small"
                         style={{ marginRight: 6 }}
-                        onClick={() => setEditMaterial({ id: m.id, code: m.code, description: m.description ?? '' })}
+                        onClick={() => { begin(); setEditMaterial({ id: m.id, code: m.code, description: m.description ?? '' }); }}
                       >
                         Edit
                       </button>
@@ -210,8 +219,11 @@ export function RawMaterialsPage() {
                       <button
                         className="btn small"
                         onClick={() => {
+                          begin();
                           setRateForm({ materialId: m.id, code: m.code });
                           setPrice(m.currentRate?.pricePerKg ?? 0);
+                          setValidFrom(dayInput());
+                          setValidTo('');
                         }}
                       >
                         Submit new rate
@@ -221,27 +233,34 @@ export function RawMaterialsPage() {
                 )}
               </tr>
             ))}
+            {sortedMaterials.length === 0 && (
+              <tr>
+                <td className="empty" colSpan={5}>
+                  {materials.length === 0 ? 'No raw materials yet.' : 'Nothing matches that search.'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
       {newMaterialForm && (
-        <Modal title="New raw material" onClose={() => setNewMaterialForm(false)}>
+        <Modal title="New raw material" onClose={() => setNewMaterialForm(false)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Code (yarn count/type)</label>
               <input value={materialCode} onChange={(e) => setMaterialCode(e.target.value)} placeholder="e.g. 2/20s OE" />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Description</label>
               <input value={materialDesc} onChange={(e) => setMaterialDesc(e.target.value)} placeholder="e.g. Ground yarn" />
-            </div>
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setNewMaterialForm(false)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={addMaterial}>
+            <button className="btn primary" onClick={addMaterial} disabled={saving.busy}>
               Save
             </button>
           </div>
@@ -249,28 +268,28 @@ export function RawMaterialsPage() {
       )}
 
       {editMaterial && (
-        <Modal title={`Edit raw material`} onClose={() => setEditMaterial(null)}>
+        <Modal title="Edit raw material" onClose={() => setEditMaterial(null)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Code (yarn count/type)</label>
               <input
                 value={editMaterial.code}
                 onChange={(e) => setEditMaterial({ ...editMaterial, code: e.target.value })}
               />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Description</label>
               <input
                 value={editMaterial.description}
                 onChange={(e) => setEditMaterial({ ...editMaterial, description: e.target.value })}
               />
-            </div>
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setEditMaterial(null)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={saveEditMaterial}>
+            <button className="btn primary" onClick={saveEditMaterial} disabled={saving.busy}>
               Save
             </button>
           </div>
@@ -278,26 +297,26 @@ export function RawMaterialsPage() {
       )}
 
       {rateForm && (
-        <Modal title={`New rate for ${rateForm.code}`} onClose={() => setRateForm(null)}>
+        <Modal title={`New rate for ${rateForm.code}`} onClose={() => setRateForm(null)} error={saving.error}>
           <div className="form-grid">
-            <div className="field">
+            <Field>
               <label>Price / kg (₹)</label>
-              <input type="number" value={price} onChange={(e) => setPrice(Number(e.target.value))} />
-            </div>
-            <div className="field">
+              <NumberInput value={price} onChange={(n) => setPrice(n)} />
+            </Field>
+            <Field>
               <label>Valid from</label>
               <input type="date" value={validFrom} onChange={(e) => setValidFrom(e.target.value)} />
-            </div>
-            <div className="field">
+            </Field>
+            <Field>
               <label>Valid to (optional)</label>
               <input type="date" value={validTo} onChange={(e) => setValidTo(e.target.value)} />
-            </div>
+            </Field>
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setRateForm(null)}>
               Cancel
             </button>
-            <button className="btn primary" onClick={submitRate}>
+            <button className="btn primary" onClick={submitRate} disabled={saving.busy}>
               Submit for approval
             </button>
           </div>
@@ -306,15 +325,10 @@ export function RawMaterialsPage() {
 
       {rejectDialog && (
         <Modal title="Reject rate" onClose={() => setRejectDialog(null)}>
-          <p className="muted" style={{ marginTop: 0 }}>
-            Reason for rejecting this rate (optional):
-          </p>
-          <input
-            style={{ width: '100%' }}
-            value={rejectDialog.reasonInput}
-            onChange={(e) => setRejectDialog({ ...rejectDialog, reasonInput: e.target.value })}
-            autoFocus
-          />
+          <Field>
+            <label>Reason (optional, the person who entered it will see this)</label>
+            <input value={rejectDialog.reasonInput} onChange={(e) => setRejectDialog({ ...rejectDialog, reasonInput: e.target.value })} />
+          </Field>
           <div className="modal-actions">
             <button className="btn" onClick={() => setRejectDialog(null)}>
               Cancel

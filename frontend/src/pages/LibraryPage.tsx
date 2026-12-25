@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
+import { count } from '../lib/format';
 import { Alert } from '../components/Alert';
 import { DesignDetailModal, Swatches } from '../components/DesignDetailModal';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { DEFAULT_CATALOGUE_FIELDS, canEditLibrary, canManageLibrary, canUseCatalogues, distinctGsm, sizeLabel2, type Catalogue, type Customer, type Design } from '../types';
+import { Field } from '../components/Field';
 
 const PAGE_SIZE = 24;
 
@@ -38,7 +40,7 @@ export function LibraryPage() {
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    api.get<Design[]>('/designs').then(setDesigns).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    api.get<Design[]>('/designs').then(setDesigns).catch((e) => setError(errorMessage(e)));
   }, []);
 
   const options = useMemo(() => {
@@ -89,7 +91,7 @@ export function LibraryPage() {
       setToDelete(null);
     } catch (e) {
       setToDelete(null);
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setDeleting(false);
     }
@@ -101,7 +103,7 @@ export function LibraryPage() {
     <div>
       <div className="toolbar">
         <h2>
-          Product Library {designs && <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>- {designs.length} design{designs.length === 1 ? '' : 's'}</span>}
+          Product library {designs && <span className="count">{count(designs.length, 'design')}</span>}
         </h2>
         {editor && (
           <div className="tag-row">
@@ -126,8 +128,8 @@ export function LibraryPage() {
         </Alert>
       )}
 
-      <div className="tag-row" style={{ marginBottom: 14, alignItems: 'center' }}>
-        <input placeholder="Search code, name, tag..." value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 240 }} aria-label="Search designs" />
+      <div className="filters">
+        <input type="search" placeholder="Code, name or tag" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search designs" />
         <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
           <option value="">All categories</option>
           {options.categories.map((c) => (
@@ -162,14 +164,14 @@ export function LibraryPage() {
           </select>
         )}
         {anyFilter && (
-          <button className="btn small" onClick={() => { setSearch(''); setCategory(''); setCollection(''); setGsm(''); setColour(''); setStatus(''); }}>
+          <button className="btn quiet" onClick={() => { setSearch(''); setCategory(''); setCollection(''); setGsm(''); setColour(''); setStatus(''); }}>
             Clear filters
           </button>
         )}
       </div>
 
       {catalogueUser && selected.length > 0 && (
-        <div className="panel" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--blue-light)', borderColor: '#bfe0f5' }}>
+        <div className="selection-bar">
           <div>
             <strong>
               {selected.length} design{selected.length === 1 ? '' : 's'} selected
@@ -217,15 +219,13 @@ export function LibraryPage() {
                   {selected.includes(d.id) ? '✓' : ''}
                 </button>
               )}
-              {editor && (
-                <span className={`badge status-tag ${d.status === 'PUBLISHED' ? 'approved' : 'draft'}`}>{d.status === 'PUBLISHED' ? 'Published' : 'Draft'}</span>
-              )}
+              {editor && d.status !== 'PUBLISHED' && <span className="badge status-tag draft">Draft</span>}
               <DesignImage designId={d.id} photoId={d.photoIds[0]} alt={d.name} className="photo" />
               <div className="body">
                 <div className="code">{d.code}</div>
                 <h4>{d.name}</h4>
                 <div className="meta">
-                  {[d.category, d.sizes[0] ? sizeLabel2(d.sizes[0]) + (d.sizes.length > 1 ? ` +${d.sizes.length - 1}` : '') : null].filter(Boolean).join(' - ')}
+                  {[d.category, d.sizes[0] ? sizeLabel2(d.sizes[0]) + (d.sizes.length > 1 ? ` +${d.sizes.length - 1}` : '') : null].filter(Boolean).join(', ')}
                   {d.construction && <div>{d.construction}</div>}
                 </div>
                 <Swatches colorways={d.colorways} />
@@ -241,13 +241,13 @@ export function LibraryPage() {
             Showing {(current - 1) * PAGE_SIZE + 1}-{Math.min(current * PAGE_SIZE, filtered.length)} of {filtered.length}
           </span>
           <button className="btn small" disabled={current === 1} onClick={() => setPage(current - 1)}>
-            &laquo; Prev
+            Previous
           </button>
           <span className="muted" style={{ fontSize: 13 }}>
             Page {current} of {totalPages}
           </span>
           <button className="btn small" disabled={current === totalPages} onClick={() => setPage(current + 1)}>
-            Next &raquo;
+            Next
           </button>
         </div>
       )}
@@ -337,7 +337,7 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
       const mine = canManageLibrary(user?.role) ? list : [];
       setCatalogues(mine);
       setTarget(mine.length ? mine[0].id : 'new');
-    }).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    }).catch((e) => setError(errorMessage(e)));
   }, [user]);
 
   async function save() {
@@ -356,7 +356,7 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
         onDone(added === 0 ? `Already in "${c.name}".` : `Added ${added} design${added === 1 ? '' : 's'} to "${c.name}".`, { to: `/catalogues/${c.id}`, label: 'Open it' });
       }
     } catch (e) {
-      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+      setError(errorMessage(e));
       setBusy(false);
     }
   }
@@ -365,10 +365,10 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
     <Modal title="Add to catalogue" onClose={onClose}>
       {error && <Alert type="error">{error}</Alert>}
       {catalogues === null ? (
-        <p className="muted">Loading...</p>
+        !error && <p className="muted">Loading...</p>
       ) : (
         <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
-          <div className="field">
+          <Field>
             <label>Catalogue</label>
             {catalogues.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
@@ -384,13 +384,13 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
                 <option value="new">+ New catalogue...</option>
               </select>
             )}
-          </div>
+          </Field>
           {target === 'new' && (
-            <div className="field">
+            <Field>
               <label>New catalogue name</label>
               {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Spring 2027 - Hotel range" autoFocus />
-            </div>
+            </Field>
           )}
         </div>
       )}
@@ -414,7 +414,7 @@ function QuoteDesignModal({ design, onClose, onCreated }: { design: Design; onCl
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api.get<Customer[]>('/customers').then(setCustomers).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+    api.get<Customer[]>('/customers').then(setCustomers).catch((e) => setError(errorMessage(e)));
   }, []);
 
   async function create() {
@@ -424,7 +424,7 @@ function QuoteDesignModal({ design, onClose, onCreated }: { design: Design; onCl
       const q = await api.post<{ id: number }>('/quotes', { customerId });
       onCreated(q.id, sizeIndex);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
       setBusy(false);
     }
   }
@@ -437,12 +437,12 @@ function QuoteDesignModal({ design, onClose, onCreated }: { design: Design; onCl
         {design.productId ? ' (product, item type and size)' : ' (item type and size - choose the product on the quote)'}. You then add the colour, quantity and target price.
       </p>
       <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
-        <div className="field">
+        <Field>
           <label>Customer</label>
           <SearchableSelect value={customerId} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="Pick a customer..." />
-        </div>
+        </Field>
         {design.sizes.length > 1 && (
-          <div className="field">
+          <Field>
             <label>Size</label>
             <select value={sizeIndex} onChange={(e) => setSizeIndex(Number(e.target.value))}>
               {design.sizes.map((s, i) => (
@@ -451,7 +451,7 @@ function QuoteDesignModal({ design, onClose, onCreated }: { design: Design; onCl
                 </option>
               ))}
             </select>
-          </div>
+          </Field>
         )}
       </div>
       <div className="modal-actions">

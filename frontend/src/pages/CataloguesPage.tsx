@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, ApiError, openBinary } from '../api';
+import { api, openBinary, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
+import { date } from '../lib/format';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { CATALOGUE_LAYOUT_LABELS, canUseCatalogues, type Catalogue } from '../types';
@@ -13,7 +14,7 @@ export function CataloguesPage() {
   const [toDelete, setToDelete] = useState<Catalogue | null>(null);
   const privileged = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
 
-  const load = () => api.get<Catalogue[]>('/catalogues').then(setList).catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+  const load = () => api.get<Catalogue[]>('/catalogues').then(setList).catch((e) => setError(errorMessage(e)));
   useEffect(() => {
     if (canUseCatalogues(user?.role)) load();
   }, [user]);
@@ -25,7 +26,7 @@ export function CataloguesPage() {
     try {
       await openBinary(`/catalogues/${c.id}/pdf`, `${c.name}.pdf`);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
   async function del() {
@@ -36,7 +37,7 @@ export function CataloguesPage() {
       load();
     } catch (e) {
       setToDelete(null);
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -57,7 +58,7 @@ export function CataloguesPage() {
       ) : list.length === 0 ? (
         <div className="panel">
           <p className="muted" style={{ margin: 0 }}>
-            No catalogues yet. Start one here, or tick designs in the <Link to="/library">Product Library</Link> and choose "Add to catalogue".
+            No catalogues yet. Start one here, or tick designs in the <Link to="/library">product library</Link> and choose "Add to catalogue".
           </p>
         </div>
       ) : (
@@ -71,7 +72,7 @@ export function CataloguesPage() {
                 <th className="right">Designs</th>
                 <th>Created by</th>
                 <th>Updated</th>
-                <th className="right">Actions</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -86,7 +87,7 @@ export function CataloguesPage() {
                     <td className="muted">{CATALOGUE_LAYOUT_LABELS[c.layout]}</td>
                     <td className="right">{c.designIds.length}</td>
                     <td className="muted">{c.createdByName}</td>
-                    <td className="muted">{new Date(c.updatedAt).toLocaleDateString()}</td>
+                    <td className="muted">{date(c.updatedAt)}</td>
                     <td className="right" style={{ whiteSpace: 'nowrap' }}>
                       <button className="btn small" style={{ marginRight: 6 }} onClick={() => pdf(c)}>
                         PDF

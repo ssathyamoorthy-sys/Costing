@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, errorMessage } from '../api';
 import type { Notification } from '../types';
 import { Alert } from '../components/Alert';
 import { NOTIFICATIONS_CHANGED } from '../components/Layout';
+import { count, dateTime } from '../lib/format';
 
 export function NotificationsPage() {
-  const [items, setItems] = useState<Notification[]>([]);
+  const [items, setItems] = useState<Notification[] | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function load() {
-    api.get<Notification[]>('/notifications').then(setItems);
+    api
+      .get<Notification[]>('/notifications')
+      .then(setItems)
+      .catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
 
@@ -26,7 +30,7 @@ export function NotificationsPage() {
       await api.post(`/notifications/${id}/read`);
       afterChange();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     }
   }
 
@@ -36,13 +40,13 @@ export function NotificationsPage() {
       await api.post('/notifications/read-all');
       afterChange();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      setError(errorMessage(e));
     } finally {
       setMarkingAll(false);
     }
   }
 
-  const unreadCount = items.filter((n) => !n.read).length;
+  const unreadCount = (items ?? []).filter((n) => !n.read).length;
 
   return (
     <div>
@@ -50,42 +54,40 @@ export function NotificationsPage() {
         <h2>Notifications</h2>
         {unreadCount > 0 && (
           <button className="btn" onClick={markAllRead} disabled={markingAll}>
-            {markingAll ? 'Marking...' : `Mark all as read (${unreadCount})`}
+            {markingAll ? 'Marking...' : `Mark all ${count(unreadCount, 'notification')} as read`}
           </button>
         )}
       </div>
       {error && <Alert type="error">{error}</Alert>}
-      <div className="panel">
-        {items.length === 0 && <p className="muted">No notifications yet.</p>}
-        {items.map((n) => (
-          <div
-            key={n.id}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              padding: '10px 0',
-              borderBottom: '1px solid var(--border)',
-              opacity: n.read ? 0.6 : 1,
-            }}
-          >
-            <div>
-              <strong>{n.type}</strong>
-              <div className="muted" style={{ fontSize: 13 }}>
-                {n.message}
+      {!items && !error && <p className="muted">Loading...</p>}
+      {items?.length === 0 && (
+        <div className="panel">
+          <p className="empty" style={{ margin: 0 }}>
+            Nothing yet. You'll hear here when a quote of yours is approved, returned or sent, or needs you.
+          </p>
+        </div>
+      )}
+      {items && items.length > 0 && (
+        <ul className="panel notices">
+          {items.map((n) => (
+            <li key={n.id} className={n.read ? undefined : 'unread'}>
+              <div>
+                <div className="what">{n.type}</div>
+                <div>{n.message}</div>
+                <div className="muted when">
+                  {dateTime(n.createdAt)}
+                  {n.emailSent && ', also sent by e-mail'}
+                </div>
               </div>
-              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                {new Date(n.createdAt).toLocaleString()} {n.emailSent && '· emailed'}
-              </div>
-            </div>
-            {!n.read && (
-              <button className="btn small" onClick={() => markRead(n.id)}>
-                Mark read
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
+              {!n.read && (
+                <button className="btn small" onClick={() => markRead(n.id)}>
+                  Mark read
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
