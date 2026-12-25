@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, fetchBlobUrl, openBinary } from '../api';
-import { useAuth } from '../AuthContext';
+import { useAuth, useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { DesignImage } from '../components/DesignImage';
 import { DesignPicker } from '../components/DesignPicker';
@@ -12,7 +12,6 @@ import {
   CATALOGUE_LAYOUT_LABELS,
   DEFAULT_CATALOGUE_FIELDS,
   MAX_DETAILS_SIX_UP,
-  canUseCatalogues,
   distinctGsm,
   sizeLabel2,
   type Catalogue,
@@ -21,6 +20,7 @@ import {
   type Design,
 } from '../types';
 import { Field } from '../components/Field';
+import { offered } from '../lib/offered';
 
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
 const detailCount = (fields: string[]) => fields.filter((f) => f !== 'photo').length;
@@ -31,7 +31,7 @@ export function CatalogueEditPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const allowed = canUseCatalogues(user?.role);
+  const can = useCan();
 
   const [saved, setSaved] = useState<Catalogue | null>(null);
   const [name, setName] = useState('');
@@ -49,13 +49,12 @@ export function CatalogueEditPage() {
   const [preview, setPreview] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!allowed) return;
     Promise.all([api.get<Design[]>('/designs'), api.get<Customer[]>('/customers')])
       .then(([d, c]) => { setLibrary(d); setCustomers(c); })
       .catch((e) => setError(errText(e)));
-  }, [allowed]);
+  }, []);
   useEffect(() => {
-    if (!allowed || isNew) return;
+    if (isNew) return;
     api
       .get<Catalogue>(`/catalogues/${id}`)
       .then((c) => {
@@ -67,7 +66,7 @@ export function CatalogueEditPage() {
         setDesignIds(c.designIds);
       })
       .catch((e) => setError(errText(e)));
-  }, [id, isNew, allowed]);
+  }, [id, isNew]);
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   const pending = (location.state as { then?: 'notice' | 'preview' | 'export' } | null)?.then;
@@ -81,16 +80,15 @@ export function CatalogueEditPage() {
   }, [saved, pending]);
 
   const byId = useMemo(() => new Map(library.map((d) => [d.id, d])), [library]);
-  // Anyone who can quote may START a catalogue; once it is saved only a Supervisor/Admin changes it.
-  const privileged = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-  const mayChange = isNew || (saved != null && privileged);
+  // Starting a catalogue and changing a saved one are separate rights.
+  const canEdit = can('catalogues.edit');
+  const canDelete = can('catalogues.delete');
+  const mayChange = isNew || (saved != null && canEdit);
   const payload = { name: name.trim(), customerId: customerId === '' ? null : customerId, layout, fields, designIds };
   const dirty = isNew || !saved || JSON.stringify(payload) !== JSON.stringify({ name: saved.name, customerId: saved.customerId, layout: saved.layout, fields: saved.fields, designIds: saved.designIds });
-  const mustSaveFirst = isNew && !privileged;
+  const mustSaveFirst = isNew && !canEdit;
   const tooManyDetails = layout === 'SIX_UP' && detailCount(fields) > MAX_DETAILS_SIX_UP;
   const skippedCount = designIds.filter((d) => byId.get(d)?.status !== 'PUBLISHED').length;
-
-  if (!allowed) return <Alert type="error">Catalogues are for merchandisers, Supervisors and Admins.</Alert>;
 
   function toggleField(key: string) {
     setFields((cur) => (cur.includes(key) ? cur.filter((f) => f !== key) : [...cur, key]));
@@ -183,7 +181,7 @@ export function CatalogueEditPage() {
               {busy ? 'Saving...' : 'Save'}
             </button>
           )}
-          {mayChange && !isNew && (
+          {canDelete && !isNew && (
             <button className="btn danger-ghost" disabled={busy} onClick={() => setConfirmDelete(true)}>
               Delete
             </button>
@@ -212,8 +210,8 @@ export function CatalogueEditPage() {
           </div>
         </Modal>
       )}
-      {!mayChange && saved && <Alert type="warning">You can view this catalogue and export its PDF. Only a Supervisor or Admin can change or delete a saved catalogue{saved.createdById === user?.id ? ' - including one you made' : ` (it was made by ${saved.createdByName})`}.</Alert>}
-      {isNew && !privileged && <Alert type="warning">Choose the name, layout and designs carefully: once you save this catalogue, only a Supervisor or Admin can change or delete it.</Alert>}
+      {!mayChange && saved && <Alert type="warning">You can view this catalogue and export its PDF. Your rights don't include changing a saved catalogue{saved.createdById === user?.id ? ', even one you made' : ` (${saved.createdByName} made this one)`}.</Alert>}
+      {isNew && !canEdit && <Alert type="warning">Choose the name, layout and designs carefully: your rights don't include changing a catalogue once it is saved.</Alert>}
       {skippedCount > 0 && <Alert type="warning">{skippedCount} design{skippedCount === 1 ? ' is' : 's are'} no longer published and will be left out of the PDF.</Alert>}
 
       <div className="design-edit-grid" style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.2fr)' }}>
@@ -225,7 +223,7 @@ export function CatalogueEditPage() {
             </Field>
             <Field>
               <label>Prepared for (optional)</label>
-              <SearchableSelect value={customerId} disabled={!mayChange} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="No customer" />
+              <SearchableSelect value={customerId} disabled={!mayChange} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={offered(customers, customerId).map((c) => ({ value: c.id, label: c.name }))} placeholder="No customer" />
             </Field>
             <Field>
               <label>Layout</label>

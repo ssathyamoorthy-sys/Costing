@@ -24,7 +24,7 @@ import type {
   SourcingType,
 } from '../types';
 import { isGarmentSize, sizeLabel2 } from '../types';
-import { useAuth } from '../AuthContext';
+import { useAuth, useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { AiExtractModal } from '../components/AiExtractModal';
 import { AssignQuoteModal } from '../components/AssignQuote';
@@ -36,6 +36,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useAction } from '../hooks/useAction';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useRecentItems } from '../hooks/useRecentItems';
+import { offered } from '../lib/offered';
 import { ALLOCATED_INCOTERMS, INCOTERM_LABELS, computeFreightAllocation } from '../lib/freightAllocation';
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
@@ -288,6 +289,8 @@ export function QuoteDetailPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const can = useCan();
+  const seesCosts = can('quotes.costs');
   const [quote, setQuote] = useState<Quote | null>(null);
   const [revisions, setRevisions] = useState<QuoteRevision[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -383,12 +386,12 @@ export function QuoteDetailPage() {
       .get<QuoteRevision[]>(`/quotes/${id}/revisions`)
       .then(setRevisions)
       .catch(() => {});
-    // Cost-revision drift: Supervisor/Admin/Finance-Manager-only, same as the itemized cost
-    // breakup itself - the backend is an inert no-op for any other role, but there's no point
-    // even issuing the request for one. Re-fetched every time load() runs (mount, and after
+    // Cost-revision drift: only for whoever sees costs, same as the itemized cost
+    // breakup itself - the backend is an inert no-op for anyone else, but there's no point
+    // even issuing the request. Re-fetched every time load() runs (mount, and after
     // any mutation that already calls load()), so the banner clears itself once stored costs
     // catch up with live ones - including right after "Apply selected" below.
-    if (user?.role === 'SUPERVISOR' || user?.role === 'ADMIN' || user?.role === 'FINANCE_MANAGER') {
+    if (seesCosts) {
       api
         .get<CostCheckResult>(`/quotes/${id}/cost-check`)
         .then((result) => {
@@ -568,47 +571,34 @@ export function QuoteDetailPage() {
 
   if (!quote) return error ? <Alert type="error">{error}</Alert> : <p className="muted">Loading...</p>;
 
+  // The same rules as the server (see "Every route below that names a quote" in backend/src/routes/quotes.ts).
+  // The owner works on their own quote while it's a draft, or after a reviewer sent it back for correction
+  // (RETURNED). The right to work on other people's quotes covers any quote this person can see, at any stage:
+  // a price goes on being negotiated through APPROVED and SENT, and even after it is locked in an emergency.
   const isOwner = quote.owner.id === user?.id;
-  const isMerchandiser = user?.role === 'MERCHANDISER' || user?.role === 'SENIOR_MERCHANDISER' || user?.role === 'ADMIN';
-  const isSupervisor = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-  // Finance Manager only ever reviews (full cost/margin visibility, same as Supervisor) and
-  // can click Lock & Finalize (CVN creation) - never pricing edits. Every view-only section
-  // below is OR'd with isSupervisor; every pricing-mutation button stays isSupervisor-only,
-  // nested inside the same section rather than gating the whole section on it.
-  const isFinanceManager = user?.role === 'FINANCE_MANAGER' || user?.role === 'ADMIN';
-  const isAdmin = user?.role === 'ADMIN';
-  // Same role/ownership rule as who can create a quote in the first place, applied to this one -
-  // a Merchandiser can only duplicate their own (they can't even see anyone else's), Supervisor/
-  // Admin can duplicate any.
-  const canDuplicate = (isMerchandiser && isOwner) || isSupervisor;
-  // Once locked, pricing is irrevocable for everyone except Admin/Supervisor (emergency
-  // escape hatch) - every price-mutating button in this page is gated on this, matching
-  // assertNotLocked on the backend.
-  const pricingLocked = quote.locked && !isAdmin && !isSupervisor;
-  // Supervisor can keep negotiating (yarn/margin overrides, line edits) through APPROVED and
-  // SENT - that's the whole point of a negotiation round - right up until the quote is locked.
-  // The owner works on their own quote while it's a draft, or after a reviewer sent it back for
-  // correction (RETURNED) - the quote is in the merchandiser's court in both cases.
-  const ownerCanEdit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && (isMerchandiser || isSupervisor);
-  const canEditLines =
-    !pricingLocked &&
-    (ownerCanEdit ||
-      (isSupervisor && ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'].includes(quote.status)));
-  const canSubmit = (quote.status === 'DRAFT' || quote.status === 'RETURNED') && isOwner && (isMerchandiser || isSupervisor) && quote.lines.length > 0;
-  const canApproveOrReject = quote.status === 'PENDING_APPROVAL' && isSupervisor;
-  // Sending back for correction (not a final rejection): the Supervisor/Admin, or the Senior
-  // Merchandiser whose team the quote's owner is on - a manager's review before it reaches approval.
-  const canSendBack =
-    quote.status === 'PENDING_APPROVAL' &&
-    (isSupervisor || (user?.role === 'SENIOR_MERCHANDISER' && quote.owner.managerId === user.id));
+  const anyQuote = can('quotes.others');
+  const handles = isOwner || anyQuote;
+  const withOwner = quote.status === 'DRAFT' || quote.status === 'RETURNED';
+  const pricingLocked = quote.locked && !anyQuote;
+  const ownerCanEdit = withOwner && isOwner && can('quotes.edit');
+  const canEditLines = !pricingLocked && (ownerCanEdit || (anyQuote && can('quotes.edit') && ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'].includes(quote.status)));
+  const canEditDetails = ownerCanEdit || (anyQuote && can('quotes.edit'));
+  const canOverridePrices = can('quotes.pricing') && (anyQuote || (isOwner && withOwner));
+  const canDuplicate = can('quotes.add') && handles;
+  const canDelete = can('quotes.delete') && (anyQuote || (isOwner && withOwner));
+  const canAssign = can('quotes.assign');
+  const canSubmit = ownerCanEdit && quote.lines.length > 0;
+  const canApproveOrReject = quote.status === 'PENDING_APPROVAL' && can('quotes.approve');
+  // Sending back for correction (not a final rejection). Somebody who sees only their team's quotes does it
+  // as a manager's review before the quote reaches approval, so not on their own.
+  const canSendBack = quote.status === 'PENDING_APPROVAL' && can('quotes.return') && (user?.rights['quotes.view'] === 'all' || !isOwner);
   const latestReturn = quote.returns?.[0];
-  const canMarkSent = quote.status === 'APPROVED' && ((isOwner && isMerchandiser) || isSupervisor);
-  const seesCosts = isSupervisor || isFinanceManager;
-  const canOverridePrices = isSupervisor && !pricingLocked;
-  const canLock = (isSupervisor || isFinanceManager) && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
-  const canRecordOutcome = quote.status === 'SENT' && (isOwner || isSupervisor);
+  const canMarkSent = quote.status === 'APPROVED' && can('quotes.edit') && handles;
+  const canUploadPO = !quote.locked && can('quotes.edit') && handles;
+  const canLock = can('quotes.lock') && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
+  const canRecordOutcome = quote.status === 'SENT' && can('quotes.edit') && handles;
   const hasWorkflowActions = canSubmit || canApproveOrReject || canSendBack || canMarkSent || canLock || canRecordOutcome;
-  const canSaveAsTemplate = canEditLines && quote.lines.length > 0;
+  const canSaveAsTemplate = canEditLines && can('templates.add');
   const currency = quote.currency;
   const productSourcing = (productId: number | ''): SourcingType => products.find((p) => p.id === productId)?.sourcingType ?? 'MANUFACTURED';
 
@@ -1398,8 +1388,6 @@ export function QuoteDetailPage() {
     { key: 'lcInterestPct', label: 'LC interest', override: quote.lcInterestPctOverride, standard: quote.customer.lcInterestPct },
   ] as const;
   const termsOverridden = TERMS.some((t) => t.override != null);
-  const canEditDetails = ownerCanEdit || isSupervisor;
-  const canUploadPO = !quote.locked && ((isOwner && isMerchandiser) || isSupervisor);
 
   // The dialog and the banner offer the same thing; only someone who can act on it is interrupted by the dialog.
   const costChange = costDrift && `${money(costDrift.oldTotal, currency)} to ${money(costDrift.newTotal, currency)} (${costDrift.deltaPct >= 0 ? '+' : ''}${costDrift.deltaPct.toFixed(1)}%)`;
@@ -1613,9 +1601,11 @@ export function QuoteDetailPage() {
               >
                 New article (same yarn mix)
               </button>
-              <button className="btn small" onClick={() => saveLineAsTemplate(line.id)} title="Keep this set for repeat orders from this customer">
-                Save as template
-              </button>
+              {canSaveAsTemplate && (
+                <button className="btn small" onClick={() => saveLineAsTemplate(line.id)} title="Keep this set for repeat orders from this customer">
+                  Save as template
+                </button>
+              )}
               <button className="btn small danger-ghost" onClick={() => removeLine(line.id, setNo)}>
                 Remove
               </button>
@@ -1802,7 +1792,7 @@ export function QuoteDetailPage() {
         <div className="form-grid">
           <Field>
             <label>Item type</label>
-            <SearchableSelect<number> value={item.itemTypeId} onChange={(v) => set({ itemTypeId: v })} options={itemTypes.map((it) => ({ value: it.id, label: it.name }))} />
+            <SearchableSelect<number> value={item.itemTypeId} onChange={(v) => set({ itemTypeId: v })} options={offered(itemTypes, item.itemTypeId).map((it) => ({ value: it.id, label: it.name }))} />
             {aiHint(hints?.itemType) && <span className="hint warn">{aiHint(hints?.itemType)}</span>}
             <FieldError show={attemptedSubmit && !item.itemTypeId} message="Choose an item type." />
           </Field>
@@ -1843,7 +1833,7 @@ export function QuoteDetailPage() {
             <SearchableSelect
               value={item.hsnCodeId}
               onChange={(v) => set({ hsnCodeId: v === '' ? '' : Number(v) })}
-              options={hsnCodes.map((h) => ({ value: h.id, label: h.hsCode, sublabel: h.description }))}
+              options={offered(hsnCodes, item.hsnCodeId).map((h) => ({ value: h.id, label: h.hsCode, sublabel: h.description }))}
               recentValues={recentHsnCodes}
               placeholder="None"
             />
@@ -1957,7 +1947,7 @@ export function QuoteDetailPage() {
                       <SearchableSelect
                         value={row.rawMaterialId}
                         onChange={(v) => updateYarnRow(segIdx, rowIdx, { rawMaterialId: v === '' ? '' : Number(v) })}
-                        options={rawMaterials.map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
+                        options={offered(rawMaterials, row.rawMaterialId).map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
                         recentValues={recentRawMaterials}
                         style={{ minWidth: 160 }}
                       />
@@ -2081,7 +2071,7 @@ export function QuoteDetailPage() {
           <SearchableSelect<string>
             value={form.color}
             onChange={(v) => setForm({ ...form, color: v === '' ? '' : v })}
-            options={colors.map((c) => ({ value: c.color, label: c.color }))}
+            options={colors.filter((c) => c.active || c.color === form.color).map((c) => ({ value: c.color, label: c.color }))}
             allowFreeText
             placeholder="Type or choose"
           />
@@ -2130,15 +2120,17 @@ export function QuoteDetailPage() {
                 <SearchableSelect
                   value={seg.productId}
                   onChange={(v) => setSegmentProduct(segIdx, Number(v))}
-                  options={products.map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
+                  options={offered(products, seg.productId).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                   recentValues={recentProducts}
                 />
                 {productHint && <span className="hint warn">{productHint}</span>}
                 <FieldError show={attemptedSubmit && !seg.productId} message="Choose a product." />
               </Field>
-              <button className="btn" onClick={() => setDesignPickerSeg(segIdx)} title="Choose a design from the product library to fill in the product, item type and size">
-                Pick from library...
-              </button>
+              {can('library.view') && (
+                <button className="btn" onClick={() => setDesignPickerSeg(segIdx)} title="Choose a design from the product library to fill in the product, item type and size">
+                  Pick from library...
+                </button>
+              )}
             </div>
             {yarnFields(seg, segIdx)}
             {seg.items.map((item, itemIdx) => itemFields(seg, segIdx, item, itemIdx))}
@@ -2270,7 +2262,7 @@ export function QuoteDetailPage() {
           </label>
         )}
         <span className="gap" />
-        {canSaveAsTemplate && (
+        {canSaveAsTemplate && quote.lines.length > 0 && (
           <button className="btn small" onClick={saveQuoteAsTemplateGroup} title="Keep every set in this quote under one name, to add them all to a later quote">
             Save quote as template
           </button>
@@ -2280,7 +2272,7 @@ export function QuoteDetailPage() {
             Duplicate quote
           </button>
         )}
-        {isSupervisor && (
+        {canDelete && (
           <button className="btn small danger-ghost" onClick={deleteQuote} disabled={act.busy}>
             Delete quote
           </button>
@@ -2303,7 +2295,7 @@ export function QuoteDetailPage() {
             <button className="btn small" aria-expanded={costDriftExpanded} onClick={() => setCostDriftExpanded((v) => !v)}>
               {costDriftExpanded ? 'Hide details' : 'Review changes'}
             </button>
-            {canEditLines && applyCostsButton(true)}
+            {canEditLines && canOverridePrices && applyCostsButton(true)}
             <button className="btn small quiet" onClick={() => setCostDriftDismissed(true)}>
               Dismiss
             </button>
@@ -2312,7 +2304,7 @@ export function QuoteDetailPage() {
         </Alert>
       )}
       {assigning && <AssignQuoteModal quote={quote} onClose={() => setAssigning(false)} onAssigned={load} />}
-      {costDriftModalOpen && canEditLines && costDrift?.hasChanged && (
+      {costDriftModalOpen && canEditLines && canOverridePrices && costDrift?.hasChanged && (
         <Modal title="Costs have changed since this quote was priced" onClose={() => setCostDriftModalOpen(false)} error={error}>
           <p style={{ marginTop: 0 }}>
             At today's yarn and processing rates this quote goes from {costChange}. Choose which changes to carry into it, or come back to this later.
@@ -2390,7 +2382,7 @@ export function QuoteDetailPage() {
           </Fact>
           <Fact label="Assigned to">
             {quote.owner.name}{' '}
-            {isSupervisor && (
+            {canAssign && (
               <button className="link" aria-label="Assign this quote to someone else" onClick={() => setAssigning(true)}>
                 Change
               </button>

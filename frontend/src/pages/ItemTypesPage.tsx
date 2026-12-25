@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import type { ItemType, SizingMethod } from '../types';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SortableTh } from '../components/SortableTh';
@@ -9,6 +9,7 @@ import { useSortableTable } from '../hooks/useSortableTable';
 import { useAction } from '../hooks/useAction';
 import { money } from '../lib/format';
 import { Field } from '../components/Field';
+import { useRemoval } from '../components/useRemoval';
 import { NumberInput } from '../components/NumberInput';
 
 const empty: { name: string; stitchingCostPerKg: number; packingCostPerKg: number; sizingMethod: SizingMethod; stitchingCostPerPiece: number } = {
@@ -20,8 +21,8 @@ const empty: { name: string; stitchingCostPerKg: number; packingCostPerKg: numbe
 };
 
 export function ItemTypesPage() {
-  const { user } = useAuth();
-  const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const can = useCan();
+  const canEdit = can('itemTypes.edit');
   const [items, setItems] = useState<ItemType[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ItemType | null>(null);
@@ -33,8 +34,10 @@ export function ItemTypesPage() {
     api.get<ItemType[]>('/item-types').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
+  const removal = useRemoval({ path: '/item-types', right: 'itemTypes.delete', rows: items, nameOf: (it) => it.name, reload: load });
+  const hasActions = canEdit || removal.mayDelete;
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(items, {
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(removal.shown, {
     name: (it) => it.name,
     sizingMethod: (it) => it.sizingMethod ?? '',
     stitchingCost: (it) => (it.sizingMethod === 'FABRIC_CONSUMPTION' ? it.stitchingCostPerPiece ?? 0 : it.stitchingCostPerKg),
@@ -43,12 +46,14 @@ export function ItemTypesPage() {
 
   function openNew() {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(null);
     setForm(empty);
     setShowForm(true);
   }
   function openEdit(it: ItemType) {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(it);
     setForm({
       name: it.name,
@@ -73,7 +78,7 @@ export function ItemTypesPage() {
     <div>
       <div className="toolbar">
         <h2>Item types</h2>
-        {canEdit && (
+        {can('itemTypes.add') && (
           <button className="btn primary" onClick={openNew}>
             + Add item type
           </button>
@@ -81,6 +86,8 @@ export function ItemTypesPage() {
       </div>
       <p className="muted">What each kind of article costs to stitch and pack.</p>
       {error && <Alert type="error">{error}</Alert>}
+      {removal.notice}
+      {removal.toggle}
       <div className="panel">
         <table>
           <thead>
@@ -89,23 +96,30 @@ export function ItemTypesPage() {
               <SortableTh label="Sizing" sortKey="sizingMethod" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Stitching" sortKey="stitchingCost" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               <SortableTh label="Packing" sortKey="packingCostPerKg" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              {canEdit && <th />}
+              {hasActions && <th />}
             </tr>
           </thead>
           <tbody>
             {sorted.map((it) => (
               <tr key={it.id}>
-                <td>{it.name}</td>
+                <td>
+                  {it.name} {removal.badge(it)}
+                </td>
                 <td>{it.sizingMethod === 'FABRIC_CONSUMPTION' ? 'Garment, by fabric consumption' : 'Flat, by length and width'}</td>
                 <td className="right mono">
                   {it.sizingMethod === 'FABRIC_CONSUMPTION' ? `${money(it.stitchingCostPerPiece, 'INR')}/pc` : `${money(it.stitchingCostPerKg, 'INR')}/kg`}
                 </td>
                 <td className="right mono">{money(it.packingCostPerKg, 'INR')}/kg</td>
-                {canEdit && (
+                {hasActions && (
                   <td className="right">
-                    <button className="btn small" onClick={() => openEdit(it)}>
-                      Edit
-                    </button>
+                    {removal.actions(
+                      it,
+                      canEdit && (
+                        <button className="btn small" onClick={() => openEdit(it)}>
+                          Edit
+                        </button>
+                      ),
+                    )}
                   </td>
                 )}
               </tr>
@@ -164,6 +178,7 @@ export function ItemTypesPage() {
           </div>
         </Modal>
       )}
+      {removal.dialog}
     </div>
   );
 }

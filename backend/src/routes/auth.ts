@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { comparePassword, hashPassword, signToken, type Role } from '../lib/auth';
 import { requireAuth } from '../middleware/auth';
+import { loadPerson } from '../lib/currentUser';
 import { checkLoginThrottle, recordLoginFailure, recordLoginSuccess } from '../lib/loginThrottle';
 
 export const authRouter = Router();
@@ -38,16 +39,17 @@ authRouter.post('/login', async (req, res) => {
   recordLoginSuccess(username);
 
   const token = signToken({ userId: user.id, username: user.username, role: user.role as Role });
+  const person = await loadPerson(user.id);
   res.json({
     token,
-    user: { id: user.id, username: user.username, name: user.name, role: user.role },
+    user: { id: user.id, username: user.username, name: user.name, role: user.role, rights: person!.rights },
   });
 });
 
 authRouter.get('/me', requireAuth, async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: req.user!.userId } });
   if (!user) return res.status(404).json({ error: 'User not found' });
-  res.json({ id: user.id, username: user.username, name: user.name, role: user.role, email: user.email });
+  res.json({ id: user.id, username: user.username, name: user.name, role: user.role, email: user.email, rights: req.user!.rights });
 });
 
 const changePasswordSchema = z.object({

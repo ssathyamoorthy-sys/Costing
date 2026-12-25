@@ -56,7 +56,7 @@ export function AssigneeField({
   );
 }
 
-/** Supervisor/Admin: hands a quote over to another merchandiser. */
+/** Hands a quote over to another merchandiser. */
 export function AssignQuoteModal({ quote, onClose, onAssigned }: { quote: Quote; onClose: () => void; onAssigned: () => Promise<unknown> | void }) {
   const [userId, setUserId] = useState<number | ''>('');
   const [loadError, setLoadError] = useState<string | null>(null);

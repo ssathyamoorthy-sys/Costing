@@ -2,16 +2,16 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
 import { recordAuditLog } from '../lib/auditLog';
 import { SCOPE_TYPES, CONDITION_FIELDS, CONDITION_OPERATORS, ACTION_FIELDS } from '../costing/computeSet';
 
 export const scenarioRulesRouter = Router();
 scenarioRulesRouter.use(requireAuth);
 
-// Visible to every role (not just Supervisor/Admin) - these rules change the price a
-// merchandiser sees, so they should be able to see why, not just that a warning appeared.
-scenarioRulesRouter.get('/', async (_req, res) => {
+// These rules change the price of a quote, so whoever sees quotes can see why, not just that a warning
+// appeared.
+scenarioRulesRouter.get('/', requireAny('scenarioRules.view', 'quotes.view'), async (_req, res) => {
   res.json(
     await prisma.scenarioRule.findMany({
       orderBy: { id: 'asc' },
@@ -41,7 +41,7 @@ function scopeError(scopeType: string, scopeProductId: number | null | undefined
   return null;
 }
 
-scenarioRulesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+scenarioRulesRouter.post('/', requireRight('scenarioRules.add'), async (req, res) => {
   const parsed = baseSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -64,7 +64,7 @@ scenarioRulesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, re
   res.status(201).json(rule);
 });
 
-scenarioRulesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+scenarioRulesRouter.put('/:id', requireRight('scenarioRules.edit'), async (req, res) => {
   const parsed = baseSchema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -94,7 +94,7 @@ scenarioRulesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, 
   res.json(rule);
 });
 
-scenarioRulesRouter.delete('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+scenarioRulesRouter.delete('/:id', requireRight('scenarioRules.delete'), async (req, res) => {
   const id = Number(req.params.id);
   const before = await prisma.scenarioRule.findUnique({ where: { id } });
   if (!before) return res.status(404).json({ error: 'Not found' });

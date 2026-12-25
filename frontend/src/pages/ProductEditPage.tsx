@@ -10,6 +10,7 @@ import { useRecentItems } from '../hooks/useRecentItems';
 import { toPercentInput } from '../lib/format';
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
+import { offered } from '../lib/offered';
 
 interface YarnRow {
   slot: string;
@@ -164,7 +165,7 @@ export function ProductEditPage() {
   }
 
   function addAccessoryRow() {
-    setAccessoryRows((rows) => [...rows, { accessoryTypeId: accessoryTypes[0]?.id ?? 0, costPerPiece: 0 }]);
+    setAccessoryRows((rows) => [...rows, { accessoryTypeId: accessoryTypes.find((a) => a.active)?.id ?? 0, costPerPiece: 0 }]);
   }
   function updateAccessoryRow(i: number, patch: Partial<AccessoryRow>) {
     setAccessoryRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
@@ -409,7 +410,7 @@ export function ProductEditPage() {
                     <SearchableSelect
                       value={row.rawMaterialId || ''}
                       onChange={(v) => updateYarnRow(i, { rawMaterialId: v === '' ? 0 : Number(v) })}
-                      options={rawMaterials.map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
+                      options={offered(rawMaterials, row.rawMaterialId).map((m) => ({ value: m.id, label: m.code, sublabel: m.description ?? undefined }))}
                       recentValues={recentRawMaterials}
                       style={{ minWidth: 140 }}
                     />
@@ -484,7 +485,7 @@ export function ProductEditPage() {
                   <SearchableSelect<number>
                     value={row.accessoryTypeId}
                     onChange={(v) => v !== '' && updateAccessoryRow(i, { accessoryTypeId: v })}
-                    options={accessoryTypes.map((a) => ({ value: a.id, label: a.name }))}
+                    options={offered(accessoryTypes, row.accessoryTypeId).map((a) => ({ value: a.id, label: a.name }))}
                   />
                 </td>
                 <td className="right">

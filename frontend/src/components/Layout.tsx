@@ -1,66 +1,74 @@
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import logo from '../assets/logo.png';
 import { Fragment, useEffect, useState } from 'react';
-import { useAuth } from '../AuthContext';
+import { useAuth, useCan } from '../AuthContext';
 import { api } from '../api';
 import { APP_NAME } from '../lib/appName';
-import { ROLE_LABELS, type Notification, type Role } from '../types';
+import { ROLE_LABELS, type Notification, type Right } from '../types';
+import { NoAccess } from './Needs';
 
 // Fired on window by anything that changes read state, so the unread badge below refreshes
 // immediately instead of waiting for its next 30s poll.
 export const NOTIFICATIONS_CHANGED = 'notifications-changed';
 
-const ALL_ROLES: Role[] = ['ADMIN', 'SUPERVISOR', 'PURCHASE', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'FINANCE_MANAGER'];
+interface NavItem {
+  to: string;
+  label: string;
+  // The right that opens it. Without one it is for everybody, except where only an Admin may.
+  right?: Right;
+  adminOnly?: boolean;
+}
 
 // Grouped by what each page is for, so the ten master-data pages stop burying Quotes and
-// Reports in one flat list. A section's heading only renders if the role can see at least one
-// page in it.
-const NAV_SECTIONS: { title: string | null; items: { to: string; label: string; roles: Role[] }[] }[] = [
+// Reports in one flat list. A section's heading only renders if the person can open at least one
+// page in it. The same right guards the page itself, and any page under its address.
+const NAV_SECTIONS: { title: string | null; items: NavItem[] }[] = [
   {
     title: null,
     items: [
-      { to: '/', label: 'Dashboard', roles: ALL_ROLES },
-      { to: '/notifications', label: 'Notifications', roles: ALL_ROLES },
+      { to: '/', label: 'Dashboard' },
+      { to: '/notifications', label: 'Notifications' },
     ],
   },
   {
     title: 'Quoting',
     items: [
-      { to: '/quotes', label: 'Quotes', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'FINANCE_MANAGER'] },
-      { to: '/templates', label: 'Quote templates', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
-      { to: '/reports', label: 'Reports', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/quotes', label: 'Quotes', right: 'quotes.view' },
+      { to: '/templates', label: 'Quote templates', right: 'templates.view' },
+      { to: '/reports', label: 'Reports', right: 'reports.view' },
     ],
   },
   {
     title: 'Library',
     items: [
-      { to: '/library', label: 'Product library', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER'] },
-      { to: '/catalogues', label: 'Catalogues', roles: ['ADMIN', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER'] },
+      { to: '/library', label: 'Product library', right: 'library.view' },
+      { to: '/catalogues', label: 'Catalogues', right: 'catalogues.view' },
     ],
   },
   {
     title: 'Masters',
     items: [
-      { to: '/raw-materials', label: 'Raw materials', roles: ['ADMIN', 'SUPERVISOR', 'PURCHASE'] },
-      { to: '/products', label: 'Products', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/customers', label: 'Customers', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/item-types', label: 'Item types', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/processing-charges', label: 'Processing charges', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/scenario-rules', label: 'Scenario rules', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/accessory-types', label: 'Accessory types', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/hsn-codes', label: 'HSN codes', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/exchange-rates', label: 'Exchange rates', roles: ['ADMIN', 'SUPERVISOR'] },
-      { to: '/general-settings', label: 'General settings', roles: ['ADMIN', 'SUPERVISOR'] },
+      { to: '/raw-materials', label: 'Raw materials', right: 'rawMaterials.view' },
+      { to: '/products', label: 'Products', right: 'products.view' },
+      { to: '/customers', label: 'Customers', right: 'customers.view' },
+      { to: '/item-types', label: 'Item types', right: 'itemTypes.view' },
+      { to: '/processing-charges', label: 'Processing charges', right: 'processingCharges.view' },
+      { to: '/scenario-rules', label: 'Scenario rules', right: 'scenarioRules.view' },
+      { to: '/accessory-types', label: 'Accessory types', right: 'accessoryTypes.view' },
+      { to: '/hsn-codes', label: 'HSN codes', right: 'hsnCodes.view' },
+      { to: '/exchange-rates', label: 'Exchange rates', right: 'exchangeRates.view' },
+      { to: '/general-settings', label: 'General settings', right: 'generalSettings.view' },
     ],
   },
   {
     title: 'Administration',
-    items: [{ to: '/users', label: 'Users and rights', roles: ['ADMIN'] }],
+    items: [{ to: '/users', label: 'Users and rights', adminOnly: true }],
   },
 ];
 
 export function Layout() {
-  const { user, logout } = useAuth();
+  const { user, logout, refresh } = useAuth();
+  const can = useCan();
   const [unread, setUnread] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -75,21 +83,25 @@ export function Layout() {
         .catch(() => {});
     }
     poll();
-    const id = setInterval(poll, 30000);
+    const id = setInterval(() => {
+      poll();
+      refresh(); // an Admin may have changed this person's rights meanwhile
+    }, 30000);
     window.addEventListener(NOTIFICATIONS_CHANGED, poll);
     return () => {
       mounted = false;
       clearInterval(id);
       window.removeEventListener(NOTIFICATIONS_CHANGED, poll);
     };
-  }, []);
+  }, [refresh]);
 
   // Names the browser tab after the page, so several open tabs can be told apart. A page about one record
   // (a quote) then puts its own number there - see useDocumentTitle.
   const { pathname } = useLocation();
+  const page = NAV_SECTIONS.flatMap((s) => s.items).find((i) => (i.to === '/' ? pathname === '/' : pathname.startsWith(i.to)));
   useEffect(() => {
-    const page = NAV_SECTIONS.flatMap((s) => s.items).find((i) => (i.to === '/' ? pathname === '/' : pathname.startsWith(i.to)));
     document.title = page ? `${page.label} - ${APP_NAME}` : APP_NAME;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
   // The menu covers the page on a phone, so Escape closes it like any other overlay.
@@ -101,6 +113,7 @@ export function Layout() {
   }, [mobileNavOpen]);
 
   if (!user) return null;
+  const opens = (item: NavItem) => (item.adminOnly ? user.role === 'ADMIN' : !item.right || can(item.right));
 
   return (
     <div className="app-shell">
@@ -113,7 +126,7 @@ export function Layout() {
         <div className="dobby slim" aria-hidden="true" />
         <nav aria-label="Main">
           {NAV_SECTIONS.map((section) => {
-            const items = section.items.filter((item) => item.roles.includes(user.role));
+            const items = section.items.filter(opens);
             if (items.length === 0) return null;
             return (
               <Fragment key={section.title ?? 'top'}>
@@ -151,7 +164,7 @@ export function Layout() {
           <span className="user-chip">{user.name}</span>
         </div>
         <div className="content">
-          <Outlet />
+          {page && !opens(page) ? <NoAccess /> : <Outlet />}
         </div>
       </div>
     </div>

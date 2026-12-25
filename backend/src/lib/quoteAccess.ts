@@ -1,25 +1,35 @@
-import type { Role } from './auth';
-import { ownerIdOf, type Owned } from './quoteOwner';
-import { isOnTeamOf, MERCHANDISING_ROLES } from './team';
+import type { Prisma } from '@prisma/client';
+import type { CurrentUser } from './currentUser';
+import { ownedBy, ownerIdOf, type Owned } from './quoteOwner';
+import { can } from './rights';
 
-type Viewer = { role: Role; userId: number };
+// Whose quotes somebody sees (the "Quotes: view" right), and which of those they may work on.
 
-// Shared by everything read from a single quote (detail, PDF, xlsx, its proforma invoices) - same rule as
-// the quotes list: a Merchandiser can only read their own quote, a Senior Merchandiser their own plus their
-// team's, Purchase can't read quotes at all, Supervisor/Admin/Finance can read any. Returns the error to
-// send, or null if the read is allowed.
-export async function visibilityError(quote: Owned, user: Viewer): Promise<{ status: number; error: string } | null> {
-  if (user.role === 'PURCHASE' || user.role === 'DESIGNER') return { status: 403, error: 'Quotes are not visible to this role' };
+export const NOT_VISIBLE = "Your rights don't include this quote.";
+
+/** May this person see this quote - on the page, as a PDF or Excel file, or its proforma invoices? */
+export function sees(quote: Owned, user: CurrentUser): boolean {
   const ownerId = ownerIdOf(quote);
-  if (user.role === 'MERCHANDISER' && ownerId !== user.userId) return { status: 403, error: 'Not your quote' };
-  if (user.role === 'SENIOR_MERCHANDISER' && ownerId !== user.userId && !(await isOnTeamOf(user.userId, ownerId))) {
-    return { status: 403, error: "Not your quote or your team's" };
+  switch (user.rights['quotes.view']) {
+    case 'all':
+      return true;
+    case 'team':
+      return ownerId === user.userId || user.teamIds.includes(ownerId);
+    case 'own':
+      return ownerId === user.userId;
+    default:
+      return false;
   }
-  return null;
 }
 
-/** May this person act on the quote for the customer (mark it sent, make its proforma invoices)? Its owner, a Supervisor or an Admin. */
-export function mayHandle(quote: Owned, user: Viewer): boolean {
-  if (user.role === 'SUPERVISOR' || user.role === 'ADMIN') return true;
-  return (MERCHANDISING_ROLES as readonly Role[]).includes(user.role) && ownerIdOf(quote) === user.userId;
+/** The same rule as a filter for a list of quotes. */
+export function visibleQuotes(user: CurrentUser): Prisma.QuoteWhereInput {
+  const whose = user.rights['quotes.view'];
+  if (whose === 'all') return {};
+  return ownedBy(whose === 'team' ? [user.userId, ...user.teamIds] : whose === 'own' ? [user.userId] : []);
+}
+
+/** May this person act on the quote as its owner does (send it, make its proformas)? The owner, or whoever works on other people's quotes. */
+export function mayHandle(quote: Owned, user: CurrentUser): boolean {
+  return sees(quote, user) && (ownerIdOf(quote) === user.userId || can(user, 'quotes.others'));
 }

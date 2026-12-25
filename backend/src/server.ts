@@ -29,16 +29,16 @@ import { scenarioRulesRouter } from './routes/scenarioRules';
 import { usersRouter } from './routes/users';
 import { designsRouter } from './routes/designs';
 import { cataloguesRouter } from './routes/catalogues';
-import { designerLockout } from './middleware/auth';
+import { rightsRouter } from './routes/rights';
+
+// Masters whose records are hidden rather than deleted while something uses them (lib/masterRemoval.ts).
+const CAN_BE_HIDDEN = new Set(['RawMaterial', 'Product', 'Customer', 'ItemType', 'ProcessingCharge', 'AccessoryType', 'HsnCode']);
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
-
-// Before every router: a Designer is confined to the product library (see middleware/auth.ts).
-app.use('/api', designerLockout);
 
 app.use('/api/auth', authRouter);
 app.use('/api/raw-materials', rawMaterialsRouter);
@@ -58,6 +58,7 @@ app.use('/api/notifications', notificationsRouter);
 app.use('/api/general-settings', generalSettingsRouter);
 app.use('/api/scenario-rules', scenarioRulesRouter);
 app.use('/api/users', usersRouter);
+app.use('/api/rights', rightsRouter);
 app.use('/api/designs', designsRouter);
 app.use('/api/catalogues', cataloguesRouter);
 
@@ -75,7 +76,8 @@ app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: 
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
       const fields = ((err.meta?.target as string[] | undefined) ?? []).join(', ') || 'this value';
-      return res.status(409).json({ error: `${fields} already exists - choose a different value.` });
+      const hidden = CAN_BE_HIDDEN.has(String(err.meta?.modelName)) ? ' If it is not in the list, it was hidden: tick "Show hidden" to find and restore it.' : '';
+      return res.status(409).json({ error: `${fields} already exists - choose a different value.${hidden}` });
     }
     if (err.code === 'P2025') {
       return res.status(404).json({ error: 'Not found' });

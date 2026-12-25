@@ -1,9 +1,11 @@
-import { Router, type NextFunction, type Request, type Response } from 'express';
+import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
+import type { CurrentUser } from '../lib/currentUser';
+import { can } from '../lib/rights';
 import { recordAuditLog } from '../lib/auditLog';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import {
@@ -21,20 +23,16 @@ import {
   type SizeSpec,
 } from '../lib/designSpec';
 
-// The product library: designs (photos + specification). A Designer ADDS to it - new designs (always
-// Drafts), and photos on a Draft - but cannot change, publish or delete anything already saved: only a
-// Supervisor or Admin changes a design, removes or reorders its photos, publishes it, or deletes it.
-// Merchandisers read what's PUBLISHED. Nothing here carries a cost, and a Designer is locked out of
-// every other part of the API (see designerLockout).
+// The product library: designs (photos + specification). The right to add covers new designs (always
+// Drafts) and photos on a Draft, but nothing already saved: changing a design, removing or reordering its
+// photos and publishing it all need the right to edit. Whoever has neither sees only what's PUBLISHED.
+// Nothing here carries a cost.
 export const designsRouter = Router();
 designsRouter.use(requireAuth);
+designsRouter.use(requireRight('library.view'));
 
-const VIEWERS = ['DESIGNER', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'SUPERVISOR', 'ADMIN'] as const;
-const EDITORS = ['DESIGNER', 'SUPERVISOR', 'ADMIN'] as const; // may add designs and photos
-const canSeeDrafts = (role: string) => (EDITORS as readonly string[]).includes(role);
-const isManager = (role: string) => role === 'SUPERVISOR' || role === 'ADMIN'; // may change and delete
-const managersOnly = (what: string) => (req: Request, res: Response, next: NextFunction) =>
-  isManager(req.user!.role) ? next() : res.status(403).json({ error: `Only a Supervisor or Admin can ${what}.` });
+const worksOnLibrary = requireAny('library.add', 'library.edit');
+const canSeeDrafts = (user: CurrentUser) => can(user, 'library.add') || can(user, 'library.edit');
 
 const importUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 // Each picture arrives already shrunk by the browser (full + thumbnail); this is only a ceiling.
@@ -108,11 +106,11 @@ function auditShape(d: DesignWithParts) {
   };
 }
 
-// ---- Lookups the Designer needs without being allowed to read the Product/Item Type masters ----
-designsRouter.get('/lookups', requireRole(...EDITORS), async (_req, res) => {
+// ---- Lookups for people who may not read the Product and Item type masters themselves ----
+designsRouter.get('/lookups', worksOnLibrary, async (_req, res) => {
   const [products, itemTypes, designs] = await Promise.all([
-    prisma.product.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } }),
-    prisma.itemType.findMany({ select: { id: true, name: true, sizingMethod: true }, orderBy: { name: 'asc' } }),
+    prisma.product.findMany({ select: { id: true, code: true, name: true, active: true }, orderBy: { code: 'asc' } }),
+    prisma.itemType.findMany({ select: { id: true, name: true, sizingMethod: true, active: true }, orderBy: { name: 'asc' } }),
     prisma.design.findMany({ select: { category: true, collection: true } }),
   ]);
   const distinct = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort((a, b) => a.localeCompare(b));
@@ -127,7 +125,7 @@ designsRouter.get('/lookups', requireRole(...EDITORS), async (_req, res) => {
 // ---- Excel export / import ----
 const TEXT_COLUMNS = ['category', 'collection', 'construction', 'composition', 'finish', 'packing', 'care', 'certifications', 'tags'] as const;
 
-designsRouter.get('/export.xlsx', requireRole(...EDITORS), async (_req, res) => {
+designsRouter.get('/export.xlsx', worksOnLibrary, async (_req, res) => {
   const designs = await prisma.design.findMany({
     include: { ...designInclude, product: { select: { code: true } }, itemType: { select: { name: true } } },
     orderBy: { code: 'asc' },
@@ -186,7 +184,7 @@ designsRouter.get('/export.xlsx', requireRole(...EDITORS), async (_req, res) => 
         { header: 'how to fill it', key: 'help', width: 100 },
       ],
       rows: [
-        { column: 'code', help: 'Required, unique. An existing code updates that design (Supervisor/Admin only - a Designer\'s rows for existing codes are skipped); a new code creates it (as a Draft).' },
+        { column: 'code', help: 'Required, unique. An existing code updates that design, if your rights include changing saved designs (otherwise the row is skipped); a new code creates it (as a Draft).' },
         { column: 'name', help: 'Required for a new design.' },
         { column: 'blank cells', help: 'A blank cell leaves the design\'s current value unchanged - it never clears it. Clear a field in the app.' },
         { column: 'sizes', help: 'Towels and other flat items: width x length in cm, optional GSM after @, separated by commas. Example: 70x140@500, 50x90@450, 30x30. Bathrobes (garments - length and width do not apply): the size and optional GSM, e.g. S@400, M@400, L@400, XL@400 or Free size@380. A filled cell replaces the whole list.' },
@@ -224,7 +222,7 @@ interface PlannedRow {
 }
 
 // importDesigns?dryRun=true only reports what WOULD happen; without it the same plan is applied.
-designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file'), async (req, res) => {
+designsRouter.post('/import', worksOnLibrary, importUpload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   const dryRun = req.query.dryRun === 'true';
 
@@ -261,9 +259,10 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
 
     const exists = existingByCode.has(code.toLowerCase());
     const name = cell(row, 'name');
-    // An import can add designs; changing one that is already saved is a Supervisor/Admin's call.
-    if (exists && !isManager(req.user!.role)) {
-      plan.push({ rowNo, code, name, action: 'update', warnings: [`Row ${rowNo}: "${code}" is already in the library - only a Supervisor or Admin can change an existing design, so this row was skipped.`], data: null, sizes: null, colorways: null });
+    // Adding designs and changing the ones already saved are separate rights.
+    if (!can(req.user!, exists ? 'library.edit' : 'library.add')) {
+      const why = exists ? 'is already in the library, and your rights don\'t include changing a saved design' : 'is new, and your rights do not include adding designs';
+      plan.push({ rowNo, code, name, action: exists ? 'update' : 'new', warnings: [`Row ${rowNo}: "${code}" ${why}, so this row was skipped.`], data: null, sizes: null, colorways: null });
       return;
     }
     if (!exists && !name) {
@@ -372,7 +371,7 @@ designsRouter.post('/import', requireRole(...EDITORS), importUpload.single('file
 
 // Bulk photo upload, step 1: which design does each picture belong to? (The browser then uploads
 // each matched picture to that design.) Matching rules live in matchPhotoFileToCode.
-designsRouter.post('/photos/match', requireRole(...EDITORS), async (req, res) => {
+designsRouter.post('/photos/match', worksOnLibrary, async (req, res) => {
   const parsed = z.object({ fileNames: z.array(z.string().max(300)).max(500) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'fileNames is required (at most 500)' });
   const designs = await prisma.design.findMany({ select: { id: true, code: true, name: true, _count: { select: { photos: true } } } });
@@ -387,19 +386,19 @@ designsRouter.post('/photos/match', requireRole(...EDITORS), async (req, res) =>
 });
 
 // ---- Library list / detail ----
-designsRouter.get('/', requireRole(...VIEWERS), async (req, res) => {
+designsRouter.get('/', async (req, res) => {
   const designs = await prisma.design.findMany({
-    where: canSeeDrafts(req.user!.role) ? undefined : { status: 'PUBLISHED' },
+    where: canSeeDrafts(req.user!) ? undefined : { status: 'PUBLISHED' },
     include: designInclude,
     orderBy: { code: 'asc' },
   });
   res.json(designs.map(toDto));
 });
 
-designsRouter.get('/:id', requireRole(...VIEWERS), async (req, res) => {
+designsRouter.get('/:id', async (req, res) => {
   const design = await prisma.design.findUnique({ where: { id: Number(req.params.id) }, include: designInclude });
   // A draft doesn't exist as far as a merchandiser is concerned.
-  if (!design || (design.status !== 'PUBLISHED' && !canSeeDrafts(req.user!.role))) return res.status(404).json({ error: 'Design not found' });
+  if (!design || (design.status !== 'PUBLISHED' && !canSeeDrafts(req.user!))) return res.status(404).json({ error: 'Design not found' });
   res.json(toDto(design));
 });
 
@@ -490,7 +489,7 @@ function scalarData(d: z.infer<typeof designSchema>) {
   };
 }
 
-designsRouter.post('/', requireRole(...EDITORS), async (req, res) => {
+designsRouter.post('/', requireRight('library.add'), async (req, res) => {
   const parsed = designSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: firstIssue(parsed.error.issues) });
   const d = parsed.data;
@@ -510,7 +509,7 @@ designsRouter.post('/', requireRole(...EDITORS), async (req, res) => {
   res.status(201).json(toDto(created));
 });
 
-designsRouter.put('/:id', managersOnly('change a saved design'), async (req, res) => {
+designsRouter.put('/:id', requireRight('library.edit'), async (req, res) => {
   const id = Number(req.params.id);
   const parsed = designSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: firstIssue(parsed.error.issues) });
@@ -539,7 +538,7 @@ designsRouter.put('/:id', managersOnly('change a saved design'), async (req, res
   res.json(toDto(updated));
 });
 
-designsRouter.delete('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+designsRouter.delete('/:id', requireRight('library.delete'), async (req, res) => {
   const id = Number(req.params.id);
   const before = await prisma.design.findUnique({ where: { id }, include: designInclude });
   if (!before) return res.status(404).json({ error: 'Design not found' });
@@ -548,9 +547,9 @@ designsRouter.delete('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res
   res.status(204).end();
 });
 
-// Supervisor/Admin clean-up of many designs at once (e.g. a bad Excel import): the same as deleting
+// Clean-up of many designs at once (e.g. a bad Excel import): the same as deleting
 // each one - sizes, photos and catalogue entries go with it - and each leaves its own audit entry.
-designsRouter.post('/bulk-delete', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+designsRouter.post('/bulk-delete', requireRight('library.delete'), async (req, res) => {
   const parsed = z.object({ ids: z.array(z.number().int()).min(1, 'Pick at least one design').max(200, 'Delete at most 200 designs at a time') }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
   const ids = [...new Set(parsed.data.ids)];
@@ -567,7 +566,7 @@ designsRouter.post('/bulk-delete', requireRole('SUPERVISOR', 'ADMIN'), async (re
 // ---- Photos ----
 designsRouter.post(
   '/:id/photos',
-  requireRole(...EDITORS),
+  worksOnLibrary,
   photoUpload.fields([
     { name: 'photo', maxCount: 1 },
     { name: 'thumb', maxCount: 1 },
@@ -585,9 +584,9 @@ designsRouter.post(
 
     const design = await prisma.design.findUnique({ where: { id }, select: { id: true, code: true, status: true, photos: { select: { sortOrder: true } } } });
     if (!design) return res.status(404).json({ error: 'Design not found' });
-    // A published design is what merchandisers see: adding to it changes it, so that is for a manager.
-    if (design.status === 'PUBLISHED' && !isManager(req.user!.role)) {
-      return res.status(403).json({ error: 'Only a Supervisor or Admin can add photos to a published design.' });
+    // A published design is what merchandisers see: adding to it changes it.
+    if (design.status === 'PUBLISHED' && !can(req.user!, 'library.edit')) {
+      return res.status(403).json({ error: 'Your rights don\'t include changing a published design, so photos can only be added while it is a draft.' });
     }
     if (design.photos.length >= MAX_PHOTOS_PER_DESIGN) return res.status(400).json({ error: `A design can have at most ${MAX_PHOTOS_PER_DESIGN} photos.` });
 
@@ -602,7 +601,7 @@ designsRouter.post(
 );
 
 // Reorder: the first id becomes the cover. Must list exactly this design's photos.
-designsRouter.put('/:id/photos/order', managersOnly('reorder or change the cover photo'), async (req, res) => {
+designsRouter.put('/:id/photos/order', requireRight('library.edit'), async (req, res) => {
   const id = Number(req.params.id);
   const parsed = z.object({ photoIds: z.array(z.number().int()) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'photoIds is required' });
@@ -615,7 +614,7 @@ designsRouter.put('/:id/photos/order', managersOnly('reorder or change the cover
   res.json({ ok: true });
 });
 
-designsRouter.delete('/:id/photos/:photoId', managersOnly('remove a photo'), async (req, res) => {
+designsRouter.delete('/:id/photos/:photoId', requireRight('library.edit'), async (req, res) => {
   const id = Number(req.params.id);
   const photo = await prisma.designPhoto.findFirst({ where: { id: Number(req.params.photoId), designId: id }, select: { id: true } });
   if (!photo) return res.status(404).json({ error: 'Photo not found' });
@@ -628,12 +627,12 @@ designsRouter.delete('/:id/photos/:photoId', managersOnly('remove a photo'), asy
   res.status(204).end();
 });
 
-designsRouter.get('/:id/photos/:photoId', requireRole(...VIEWERS), async (req, res) => {
+designsRouter.get('/:id/photos/:photoId', async (req, res) => {
   const photo = await prisma.designPhoto.findFirst({
     where: { id: Number(req.params.photoId), designId: Number(req.params.id) },
     include: { design: { select: { status: true } } },
   });
-  if (!photo || (photo.design.status !== 'PUBLISHED' && !canSeeDrafts(req.user!.role))) return res.status(404).json({ error: 'Photo not found' });
+  if (!photo || (photo.design.status !== 'PUBLISHED' && !canSeeDrafts(req.user!))) return res.status(404).json({ error: 'Photo not found' });
   const buf = req.query.size === 'thumb' ? photo.thumbData : photo.data;
   res.setHeader('Content-Type', photo.mimeType);
   res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -1,9 +1,8 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, openBinary, uploadDesignPhoto, uploadFile, api, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
-import { canEditLibrary, canManageLibrary } from '../types';
 
 interface ImportRow {
   rowNo: number;
@@ -31,7 +30,9 @@ interface PhotoMatch {
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
 
 export function DesignImportPage() {
-  const { user } = useAuth();
+  const can = useCan();
+  const canAdd = can('library.add');
+  const canEdit = can('library.edit');
   const excelRef = useRef<HTMLInputElement>(null);
   const photoRef = useRef<HTMLInputElement>(null);
 
@@ -48,7 +49,6 @@ export function DesignImportPage() {
   const [photoResult, setPhotoResult] = useState<{ ok: number; failed: string[] } | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
-  if (!canEditLibrary(user?.role)) return <Alert type="error">Only the Designer, Supervisor or Admin can import designs.</Alert>;
 
   async function chooseExcel(file: File | undefined) {
     if (!file) return;
@@ -146,7 +146,8 @@ export function DesignImportPage() {
         <h4 style={{ marginTop: 0 }}>2. Upload the filled Excel file</h4>
         <p className="muted" style={{ marginTop: 0 }}>
           You see a preview first - nothing is saved until you confirm. New designs arrive as <strong>Drafts</strong>; blank cells never erase existing data.
-          {!canManageLibrary(user?.role) && <> Only a Supervisor or Admin can change a design that is already in the library, so rows for existing codes are <strong>skipped</strong>.</>}
+          {!canEdit && <> Your rights don't include changing a design that is already in the library, so rows for existing codes are <strong>skipped</strong>.</>}
+          {!canAdd && <> Your rights don't include adding designs, so rows with a new code are <strong>skipped</strong>.</>}
         </p>
         <button className="btn" disabled={busy} onClick={() => excelRef.current?.click()}>
           {busy && !preview ? 'Reading...' : 'Choose Excel file...'}
@@ -205,7 +206,7 @@ export function DesignImportPage() {
         {imported && (
           <div style={{ marginTop: 12 }}>
             <Alert type="success">
-              Imported: {imported.created} new draft{imported.created === 1 ? '' : 's'}, {imported.updated} updated. Now add photos below{canManageLibrary(user?.role) ? ', then publish each design from the library' : ' (a Supervisor or Admin publishes the designs)'}.
+              Imported: {imported.created} new draft{imported.created === 1 ? '' : 's'}, {imported.updated} updated. Now add photos below{canEdit ? ', then publish each design from the library' : ', then ask your Supervisor to publish the designs'}.
             </Alert>
           </div>
         )}

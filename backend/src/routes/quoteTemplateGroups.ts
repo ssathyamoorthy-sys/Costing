@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
-import { MERCHANDISING_ROLES } from '../lib/team';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
 
 export const quoteTemplateGroupsRouter = Router();
 quoteTemplateGroupsRouter.use(requireAuth);
+// Read on their own page, and on a quote to start a set from.
+quoteTemplateGroupsRouter.use(requireAny('templates.view', 'quotes.view'));
 
 const templateFull = {
   segments: {
@@ -49,7 +50,7 @@ quoteTemplateGroupsRouter.get('/:id', async (req, res) => {
 
 const renameSchema = z.object({ name: z.string().min(1) });
 
-quoteTemplateGroupsRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplateGroupsRouter.put('/:id', requireRight('templates.edit'), async (req, res) => {
   const parsed = renameSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -69,7 +70,7 @@ quoteTemplateGroupsRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPER
 // Member templates only exist to serve this group (auto-created by save-as-template-group),
 // so deleting the group also deletes them - otherwise they'd linger as orphaned entries in
 // the per-line "Load from template" dropdown.
-quoteTemplateGroupsRouter.delete('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplateGroupsRouter.delete('/:id', requireRight('templates.delete'), async (req, res) => {
   const group = await prisma.quoteTemplateGroup.findUnique({
     where: { id: Number(req.params.id) },
     include: { members: true },

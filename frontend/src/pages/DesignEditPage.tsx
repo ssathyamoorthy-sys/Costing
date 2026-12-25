@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError, uploadDesignPhoto, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { canEditLibrary, canManageLibrary, isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
+import { isGarmentDesign, type Colorway, type Design, type DesignLookups } from '../types';
 import { Field } from '../components/Field';
+import { offered } from '../lib/offered';
 
 interface SizeRow {
   label: string; // garments (bathrobes): the size - S, M, L, XL...
@@ -61,12 +62,10 @@ export function DesignEditPage() {
   const isNew = !id;
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
-  const allowed = canEditLibrary(user?.role);
-  // A Designer adds a design and photos to a draft; changing, publishing or deleting what is saved is
-  // for a Supervisor or Admin.
-  const canManage = canManageLibrary(user?.role);
-  const canDelete = canManage;
+  // Adding covers a new design and the photos of a draft; changing or publishing what is saved is Edit.
+  const can = useCan();
+  const canManage = can('library.edit');
+  const canDelete = can('library.delete');
 
   const [design, setDesign] = useState<Design | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
@@ -83,15 +82,12 @@ export function DesignEditPage() {
   const fail = (e: unknown) => setError(errorMessage(e));
 
   useEffect(() => {
-    if (!allowed) return;
     api.get<DesignLookups>('/designs/lookups').then(setLookups).catch(fail);
-  }, [allowed]);
+  }, []);
   useEffect(() => {
-    if (!allowed || isNew) return;
+    if (isNew) return;
     api.get<Design>(`/designs/${id}`).then((d) => { setDesign(d); setForm(fromDesign(d)); }).catch(fail);
-  }, [id, isNew, allowed]);
-
-  if (!allowed) return <Alert type="error">Only the Designer, Supervisor or Admin can edit the library.</Alert>;
+  }, [id, isNew]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -161,7 +157,7 @@ export function DesignEditPage() {
       const payload = buildPayload(status);
       if (isNew) {
         const created = await api.post<Design>('/designs', payload);
-        navigate(`/library/${created.id}`, { replace: true, state: { notice: canManage ? 'Design saved as a draft. Now add its photos below, then publish it.' : 'Design saved as a draft. Now add its photos below. A Supervisor or Admin will review and publish it. The details can no longer be changed here.' } });
+        navigate(`/library/${created.id}`, { replace: true, state: { notice: canManage ? 'Design saved as a draft. Now add its photos below, then publish it.' : 'Design saved as a draft. Now add its photos below, then ask your Supervisor to check and publish it. You can no longer change the details here.' } });
         return;
       }
       const updated = await api.put<Design>(`/designs/${id}`, payload);
@@ -287,10 +283,10 @@ export function DesignEditPage() {
       </div>
       {error && <Alert type="error">{error}</Alert>}
       {notice && <Alert type="success">{notice}</Alert>}
-      {isNew && !canManage && <Alert type="warning">Check the details before you save: once this design is saved you can add photos to it, but only a Supervisor or Admin can change, publish or delete it.</Alert>}
+      {isNew && !canManage && <Alert type="warning">Check the details before you save: once this design is saved you can add photos to it, but your rights don't include changing or publishing it.</Alert>}
       {readOnly && (
         <Alert type="warning">
-          Only a Supervisor or Admin can change, publish or delete a saved design.{' '}
+          Your rights don't include changing or publishing a saved design.{' '}
           {published ? 'This one is published, so it is view-only for you.' : 'While it is still a draft you can add photos below.'}
         </Alert>
       )}
@@ -332,7 +328,7 @@ export function DesignEditPage() {
                 </div>
               )}
               {readOnly && published ? (
-                <p className="muted" style={{ marginBottom: 0 }}>Only a Supervisor or Admin can add photos to a published design.</p>
+                <p className="muted" style={{ marginBottom: 0 }}>Your rights don't include adding photos to a published design.</p>
               ) : design.photoIds.length < 8 ? (
                 <div
                   className={`dropzone ${dragOver ? 'over' : ''}`}
@@ -462,7 +458,7 @@ export function DesignEditPage() {
                 value={form.productId}
                 disabled={readOnly}
                 onChange={(v) => set('productId', v === '' ? '' : Number(v))}
-                options={(lookups?.products ?? []).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
+                options={offered(lookups?.products ?? [], form.productId).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                 placeholder="None"
               />
             </Field>
@@ -472,7 +468,7 @@ export function DesignEditPage() {
                 value={form.itemTypeId}
                 disabled={readOnly}
                 onChange={(v) => set('itemTypeId', v === '' ? '' : Number(v))}
-                options={(lookups?.itemTypes ?? []).map((t) => ({ value: t.id, label: t.name }))}
+                options={offered(lookups?.itemTypes ?? [], form.itemTypeId).map((t) => ({ value: t.id, label: t.name }))}
                 placeholder="None"
               />
             </Field>

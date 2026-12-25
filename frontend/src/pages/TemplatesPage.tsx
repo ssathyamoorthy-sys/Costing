@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
-import { isMerchandisingRole, type Customer, type QuoteTemplate, type QuoteTemplateGroup, type QuoteTemplateGroupSummary, type QuoteTemplateSummary } from '../types';
-import { useAuth } from '../AuthContext';
+import type { Customer, QuoteTemplate, QuoteTemplateGroup, QuoteTemplateGroupSummary, QuoteTemplateSummary } from '../types';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -11,11 +11,14 @@ import { useAction } from '../hooks/useAction';
 import { date } from '../lib/format';
 import { itemSize } from '../lib/itemSize';
 import { Field } from '../components/Field';
+import { offered } from '../lib/offered';
 
 
 export function TemplatesPage() {
-  const { user } = useAuth();
-  const canEdit = isMerchandisingRole(user?.role) || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const can = useCan();
+  const canEdit = can('templates.edit');
+  const canDelete = can('templates.delete');
+  const hasActions = canEdit || canDelete;
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerId, setCustomerId] = useState<number | ''>('');
@@ -199,7 +202,7 @@ export function TemplatesPage() {
       <div className="filters">
         <Field style={{ width: 320 }}>
           <label>Customer</label>
-          <SearchableSelect<number> value={customerId} onChange={setCustomerId} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="Choose a customer" />
+          <SearchableSelect<number> value={customerId} onChange={setCustomerId} options={offered(customers, customerId).map((c) => ({ value: c.id, label: c.name }))} placeholder="Choose a customer" />
         </Field>
       </div>
 
@@ -242,7 +245,7 @@ export function TemplatesPage() {
                     dir={sortableTemplates.sortDir}
                     onSort={sortableTemplates.toggleSort}
                   />
-                  {canEdit && <th />}
+                  {hasActions && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -272,29 +275,33 @@ export function TemplatesPage() {
                       <td className="right mono">{t.qtySets}</td>
                       <td className="muted">{t.createdBy?.name}</td>
                       <td className="muted">{date(t.createdAt)}</td>
-                      {canEdit && (
+                      {hasActions && (
                         <td className="right">
-                          <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
-                            <button className="btn small" onClick={() => startRename('template', t.id, t.name)}>
-                              Rename
-                            </button>
-                            <button className="btn small danger-ghost" onClick={() => deleteTemplate(t.id, t.name)}>
-                              Delete
-                            </button>
+                          <div className="row-actions">
+                            {canEdit && (
+                              <button className="btn small" onClick={() => startRename('template', t.id, t.name)}>
+                                Rename
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button className="btn small danger-ghost" onClick={() => deleteTemplate(t.id, t.name)}>
+                                Delete
+                              </button>
+                            )}
                           </div>
                         </td>
                       )}
                     </tr>
                     {expanded?.kind === 'template' && expanded.id === t.id && expandedTemplate && (
                       <tr>
-                        <td colSpan={canEdit ? 7 : 6}>{templateContents(expandedTemplate)}</td>
+                        <td colSpan={hasActions ? 7 : 6}>{templateContents(expandedTemplate)}</td>
                       </tr>
                     )}
                   </Fragment>
                 ))}
                 {templates.length === 0 && (
                   <tr>
-                    <td colSpan={canEdit ? 7 : 6} className="empty">
+                    <td colSpan={hasActions ? 7 : 6} className="empty">
                       None saved for this customer yet. Use "Save as template" on a set in a quote.
                     </td>
                   </tr>
@@ -331,7 +338,7 @@ export function TemplatesPage() {
                     dir={sortableGroups.sortDir}
                     onSort={sortableGroups.toggleSort}
                   />
-                  {canEdit && <th />}
+                  {hasActions && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -359,22 +366,26 @@ export function TemplatesPage() {
                       <td className="right mono">{g.setCount}</td>
                       <td className="muted">{g.createdBy?.name}</td>
                       <td className="muted">{date(g.createdAt)}</td>
-                      {canEdit && (
+                      {hasActions && (
                         <td className="right">
-                          <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
-                            <button className="btn small" onClick={() => startRename('group', g.id, g.name)}>
-                              Rename
-                            </button>
-                            <button className="btn small danger-ghost" onClick={() => deleteGroup(g.id, g.name)}>
-                              Delete
-                            </button>
+                          <div className="row-actions">
+                            {canEdit && (
+                              <button className="btn small" onClick={() => startRename('group', g.id, g.name)}>
+                                Rename
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button className="btn small danger-ghost" onClick={() => deleteGroup(g.id, g.name)}>
+                                Delete
+                              </button>
+                            )}
                           </div>
                         </td>
                       )}
                     </tr>
                     {expanded?.kind === 'group' && expanded.id === g.id && expandedGroup && (
                       <tr>
-                        <td colSpan={canEdit ? 5 : 4}>
+                        <td colSpan={hasActions ? 5 : 4}>
                           {expandedGroup.templates.map((t, i) => (
                             <div key={t.id}>
                               <strong style={{ fontSize: 13 }}>Set {i + 1}</strong>
@@ -388,7 +399,7 @@ export function TemplatesPage() {
                 ))}
                 {groups.length === 0 && (
                   <tr>
-                    <td colSpan={canEdit ? 5 : 4} className="empty">
+                    <td colSpan={hasActions ? 5 : 4} className="empty">
                       None saved for this customer yet.
                     </td>
                   </tr>

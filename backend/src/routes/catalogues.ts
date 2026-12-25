@@ -1,20 +1,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRight } from '../middleware/auth';
 import { generateCataloguePdf, type CatalogueDesign } from '../pdf/cataloguePdf';
 import { CATALOGUE_FIELDS, CATALOGUE_LAYOUTS, DEFAULT_CATALOGUE_FIELDS, MAX_DETAILS_SIX_UP, detailCount, type CatalogueField, type CatalogueLayout, type Colorway } from '../lib/designSpec';
 
 // Catalogues: a saved selection of PUBLISHED designs for a customer, exported as a PDF. They carry
-// no prices by construction (the library has none). Anyone who can quote can build one; everyone
-// among them can read the others' (they're shared sales material), but once it is saved only a
-// Supervisor/Admin changes or deletes it - not even the person who made it.
+// no prices by construction (the library has none). They're shared sales material: whoever may see
+// catalogues sees everybody's, and once saved one is changed or deleted only by those with that right -
+// not by the person who made it, as such.
 export const cataloguesRouter = Router();
 cataloguesRouter.use(requireAuth);
-const USERS = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'SUPERVISOR', 'ADMIN'] as const;
-cataloguesRouter.use(requireRole(...USERS));
-
-const isPrivileged = (role: string) => role === 'SUPERVISOR' || role === 'ADMIN';
+cataloguesRouter.use(requireRight('catalogues.view'));
 
 function parseFields(json: string): CatalogueField[] {
   try {
@@ -88,7 +85,7 @@ async function checkNewDesigns(designIds: number[], alreadyIn: number[]): Promis
   return null;
 }
 
-cataloguesRouter.post('/', async (req, res) => {
+cataloguesRouter.post('/', requireRight('catalogues.add'), async (req, res) => {
   const parsed = catalogueSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
   const d = parsed.data;
@@ -111,13 +108,10 @@ cataloguesRouter.post('/', async (req, res) => {
   res.status(201).json(toDto(created));
 });
 
-cataloguesRouter.put('/:id', async (req, res) => {
+cataloguesRouter.put('/:id', requireRight('catalogues.edit'), async (req, res) => {
   const id = Number(req.params.id);
   const existing = await loadCatalogue(id);
   if (!existing) return res.status(404).json({ error: 'Catalogue not found' });
-  if (!isPrivileged(req.user!.role)) {
-    return res.status(403).json({ error: 'Only a Supervisor or Admin can change a saved catalogue.' });
-  }
   const parsed = catalogueSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message });
   const d = parsed.data;
@@ -143,13 +137,10 @@ cataloguesRouter.put('/:id', async (req, res) => {
   res.json(toDto(updated));
 });
 
-cataloguesRouter.delete('/:id', async (req, res) => {
+cataloguesRouter.delete('/:id', requireRight('catalogues.delete'), async (req, res) => {
   const id = Number(req.params.id);
   const existing = await loadCatalogue(id);
   if (!existing) return res.status(404).json({ error: 'Catalogue not found' });
-  if (!isPrivileged(req.user!.role)) {
-    return res.status(403).json({ error: 'Only a Supervisor or Admin can delete a saved catalogue.' });
-  }
   await prisma.catalogue.delete({ where: { id } });
   res.status(204).end();
 });

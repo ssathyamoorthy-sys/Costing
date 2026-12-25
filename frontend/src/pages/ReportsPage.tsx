@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useAuth, useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Field } from '../components/Field';
 import { ReportTable } from '../components/ReportTable';
@@ -482,6 +482,9 @@ function CurrentPricingByCustomerReport() {
 const LOGGED_MASTERS: Record<string, string> = {
   Product: 'Products',
   Customer: 'Customers',
+  RawMaterial: 'Raw materials',
+  ItemType: 'Item types',
+  AccessoryType: 'Accessory types',
   ProcessingCharge: 'Processing charges',
   HsnCode: 'HSN codes',
   ExchangeRate: 'Exchange rates',
@@ -489,6 +492,7 @@ const LOGGED_MASTERS: Record<string, string> = {
   ScenarioRule: 'Scenario rules',
   Design: 'Product library',
   ProformaInvoice: 'Proforma invoices',
+  Rights: 'User rights',
 };
 interface ChangeLogRow {
   id: number;
@@ -503,6 +507,7 @@ const ACTIONS = { CREATE: { label: 'Created', tone: 'approved' }, UPDATE: { labe
 
 /** "weavingWastagePct" -> "Weaving wastage %", "ratePerKg" -> "Rate per kg". */
 function fieldName(field: string): string {
+  if (field.includes(' ')) return field; // already in words, as rights are
   const words = field
     .replace(/Pct$/, ' %')
     .replace(/([a-z\d])([A-Z])/g, '$1 $2')
@@ -525,6 +530,7 @@ function describeChanges(r: ChangeLogRow): string[] {
     .map((c) => (r.action === 'UPDATE' ? `${fieldName(c.field)}: ${changeValue(c.field, c.oldValue)} to ${changeValue(c.field, c.newValue)}` : `${fieldName(c.field)}: ${changeValue(c.field, c.newValue)}`));
 }
 function ChangeLogReport() {
+  const isAdmin = useAuth().user?.role === 'ADMIN'; // who may see changes to rights
   const [entityType, setEntityType] = useState('Product');
   const range = useDateRange();
   range.qs.set('entityType', entityType);
@@ -537,7 +543,7 @@ function ChangeLogReport() {
           <Field>
             <label>Master</label>
             <select value={entityType} onChange={(e) => setEntityType(e.target.value)}>
-              {Object.entries(LOGGED_MASTERS).map(([value, label]) => (
+              {Object.entries(LOGGED_MASTERS).filter(([value]) => value !== 'Rights' || isAdmin).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>
@@ -585,37 +591,34 @@ const REPORTS = {
   'current-pricing-by-customer': { label: 'Current prices', group: 'Prices', body: CurrentPricingByCustomerReport },
   'pricing-history': { label: 'Price history of a product', group: 'Prices', body: PricingHistoryReport },
   'price-erosion': { label: 'Price negotiation', group: 'Prices', body: PriceErosionReport },
-  'margin-profitability': { label: 'Margin and profit', group: 'Prices', body: MarginProfitabilityReport },
-  'dbk-summary': { label: 'Duty drawback (DBK)', group: 'Prices', body: DbkSummaryReport },
+  'margin-profitability': { label: 'Margin and profit', group: 'Prices', body: MarginProfitabilityReport, costs: true },
+  'dbk-summary': { label: 'Duty drawback (DBK)', group: 'Prices', body: DbkSummaryReport, costs: true },
   'locked-register': { label: 'Locked quotes', group: 'Records', body: LockedRegisterReport },
   'approval-turnaround': { label: 'Approval turnaround', group: 'Records', body: ApprovalTurnaroundReport },
-  'raw-material-history': { label: 'Raw material rates', group: 'Records', body: RawMaterialHistoryReport },
+  'raw-material-history': { label: 'Raw material rates', group: 'Records', body: RawMaterialHistoryReport, costs: true },
   'master-data': { label: 'Master data', group: 'Records', body: MasterDataReport },
-  'change-log': { label: 'Changes to masters', group: 'Records', body: ChangeLogReport },
-};
+  'change-log': { label: 'Changes to masters', group: 'Records', body: ChangeLogReport, costs: true },
+} satisfies Record<string, { label: string; group: string; body: () => JSX.Element; costs?: boolean }>; // costs: only for whoever sees costs
 type ReportId = keyof typeof REPORTS;
 const REPORT_LIST = Object.entries(REPORTS) as [ReportId, (typeof REPORTS)[ReportId]][];
-const GROUPS = [...new Set(REPORT_LIST.map(([, r]) => r.group))];
 
 export function ReportsPage() {
-  const { user } = useAuth();
+  const seesCosts = useCan()('quotes.costs');
+  const list = REPORT_LIST.filter(([, r]) => seesCosts || !('costs' in r));
+  const groups = [...new Set(list.map(([, r]) => r.group))];
   // Which report is open lives in the address, so Back from a quote returns to it.
   const [params, setParams] = useSearchParams();
   const asked = params.get('report') as ReportId;
-  const active: ReportId = asked in REPORTS ? asked : 'pipeline-summary';
-
-  if (user?.role !== 'SUPERVISOR' && user?.role !== 'ADMIN') {
-    return <Alert type="error">Reports are only available to Supervisor and Admin.</Alert>;
-  }
+  const active: ReportId = list.some(([id]) => id === asked) ? asked : 'pipeline-summary';
 
   const Body = REPORTS[active].body;
   return (
     <div className="report-page">
       <nav className="report-nav" aria-label="Reports">
-        {GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group}>
             <div className="group">{group}</div>
-            {REPORT_LIST.filter(([, r]) => r.group === group).map(([id, r]) => (
+            {list.filter(([, r]) => r.group === group).map(([id, r]) => (
               <Link key={id} to={`/reports?report=${id}`} aria-current={id === active ? 'page' : undefined}>
                 {r.label}
               </Link>
@@ -625,9 +628,9 @@ export function ReportsPage() {
       </nav>
       <div className="report-body">
         <select className="report-pick" aria-label="Report" value={active} onChange={(e) => setParams({ report: e.target.value })}>
-          {GROUPS.map((group) => (
+          {groups.map((group) => (
             <optgroup key={group} label={group}>
-              {REPORT_LIST.filter(([, r]) => r.group === group).map(([id, r]) => (
+              {list.filter(([, r]) => r.group === group).map(([id, r]) => (
                 <option key={id} value={id}>
                   {r.label}
                 </option>

@@ -11,14 +11,26 @@ export const ROLE_LABELS: Record<Role, string> = {
   FINANCE_MANAGER: 'Finance Manager',
 };
 
-// Both roles build quotes; the senior one also oversees a small team (see backend/src/lib/team.ts).
-export const isMerchandisingRole = (role?: Role) => role === 'MERCHANDISER' || role === 'SENIOR_MERCHANDISER';
+// What a person may do. The server works these out for each person and checks them on every request (see
+// backend/src/lib/rights.ts); here they only decide what is shown. Ask with useCan(), never by role.
+export type Action = 'view' | 'add' | 'edit' | 'delete';
+type FullModule = 'quotes' | 'proformas' | 'templates' | 'library' | 'catalogues' | 'rawMaterials' | 'products' | 'customers' | 'itemTypes' | 'processingCharges' | 'scenarioRules' | 'accessoryTypes' | 'hsnCodes' | 'exchangeRates';
+export type Right =
+  | `${FullModule}.${Action}`
+  | 'reports.view'
+  | `generalSettings.${'view' | 'edit'}`
+  | `quotes.${'costs' | 'pricing' | 'others' | 'approve' | 'return' | 'lock' | 'assign'}`
+  | `rawMaterials.${'enterRates' | 'approveRates'}`;
+// "yes" or "no" - but for quotes.view, whose quotes: their own, their team's as well, or everybody's.
+export type Level = 'no' | 'yes' | 'own' | 'team' | 'all';
+export type Rights = Record<Right, Level>;
 
 export interface User {
   id: number;
   username: string;
   name: string;
   role: Role;
+  rights: Rights;
   email?: string | null;
 }
 
@@ -26,6 +38,7 @@ export interface RawMaterial {
   id: number;
   code: string;
   description?: string | null;
+  active: boolean;
   currentRate: { pricePerKg: number; rateId: number; isStale: boolean; validFrom: string; validTo: string | null } | null;
 }
 
@@ -55,10 +68,12 @@ export interface ItemType {
   sizingMethod: SizingMethod;
   // Alternative to stitchingCostPerKg for garments - a flat per-piece labor cost.
   stitchingCostPerPiece: number;
+  active: boolean;
 }
 
 export interface ProcessingCharge {
   id: number;
+  active: boolean;
   color: string;
   ratePerKg: number;
 }
@@ -86,6 +101,7 @@ export interface ScenarioRule {
 
 export interface AccessoryType {
   id: number;
+  active: boolean;
   name: string;
 }
 
@@ -532,20 +548,11 @@ export interface Design {
   updatedAt: string;
 }
 export interface DesignLookups {
-  products: { id: number; code: string; name: string | null }[];
-  itemTypes: { id: number; name: string; sizingMethod: SizingMethod }[];
+  products: { id: number; code: string; name: string | null; active: boolean }[];
+  itemTypes: { id: number; name: string; sizingMethod: SizingMethod; active: boolean }[];
   categories: string[];
   collections: string[];
 }
-
-// Who maintains the library (add/edit/photos/import) - everyone else reads published designs.
-export const canEditLibrary = (role?: Role) => role === 'DESIGNER' || role === 'SUPERVISOR' || role === 'ADMIN';
-// Who may CHANGE or DELETE what is already saved - a design (spec, publishing, photos), a catalogue.
-// The Designer adds designs and photos to a draft, a merchandiser builds catalogues, but neither can
-// alter or remove them afterwards.
-export const canManageLibrary = (role?: Role) => role === 'SUPERVISOR' || role === 'ADMIN';
-// Who builds catalogues and quotes from it.
-export const canUseCatalogues = (role?: Role) => role === 'MERCHANDISER' || role === 'SENIOR_MERCHANDISER' || role === 'SUPERVISOR' || role === 'ADMIN';
 
 export type CatalogueLayout = 'TWO_UP' | 'FOUR_UP' | 'SIX_UP';
 export const CATALOGUE_LAYOUT_LABELS: Record<CatalogueLayout, string> = {
@@ -748,6 +755,7 @@ export interface ProformaForm {
   quote: { id: number; quoteNo: string; customerName: string };
   quotedItems: QuotedItem[];
   mayChange: boolean;
+  mayCancel: boolean;
 }
 
 export interface ProformaList {

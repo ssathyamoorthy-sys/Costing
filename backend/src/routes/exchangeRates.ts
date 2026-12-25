@@ -2,19 +2,21 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
-import { parseDay } from '../lib/dates';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { endOfDay, parseDay } from '../lib/dates';
 import { getCurrentExchangeRates } from '../lib/exchangeRates';
 import { recordAuditLog } from '../lib/auditLog';
 
 export const exchangeRatesRouter = Router();
 exchangeRatesRouter.use(requireAuth);
 
-exchangeRatesRouter.get('/', async (_req, res) => {
+const readers = requireAny('exchangeRates.view', 'quotes.view');
+
+exchangeRatesRouter.get('/', readers, async (_req, res) => {
   res.json(await prisma.exchangeRate.findMany({ orderBy: [{ currency: 'asc' }, { validFrom: 'desc' }] }));
 });
 
-exchangeRatesRouter.get('/current', async (_req, res) => {
+exchangeRatesRouter.get('/current', readers, async (_req, res) => {
   res.json(await getCurrentExchangeRates());
 });
 
@@ -24,7 +26,7 @@ const schema = z.object({
   validFrom: z.string().min(1),
 });
 
-exchangeRatesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+exchangeRatesRouter.post('/', requireRight('exchangeRates.add'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const validFrom = parseDay(parsed.data.validFrom);
@@ -37,9 +39,8 @@ exchangeRatesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, re
       enteredById: req.user!.userId,
     },
   });
-  // Rates are append-only (a new row per change, never edited in place) - enteredById
-  // already captures who, but logging here too keeps it in the one unified change-log report
-  // alongside the other masters instead of needing a separate view just for this one.
+  // A change of rate is normally a new row. enteredById already captures who, but logging here too keeps
+  // it in the one unified change-log report alongside the other masters.
   await recordAuditLog({
     entityType: 'ExchangeRate',
     entityId: rate.id,
@@ -50,4 +51,39 @@ exchangeRatesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, re
     changedById: req.user!.userId,
   });
   res.status(201).json(rate);
+});
+
+// --- Correcting or removing a rate entered by mistake. Saved quotes keep the rate they were priced with. ---
+
+/** Would this currency be left without a rate in use today? Then its quotes couldn't be priced. */
+async function leavesNoRate(currency: string, changedId: number, startsOn?: Date): Promise<boolean> {
+  const today = endOfDay(new Date());
+  if (startsOn && startsOn <= today) return false;
+  return !(await prisma.exchangeRate.findFirst({ where: { currency, id: { not: changedId }, validFrom: { lte: today } }, select: { id: true } }));
+}
+
+exchangeRatesRouter.put('/:id', requireRight('exchangeRates.edit'), async (req, res) => {
+  const parsed = schema.pick({ ratePerInr: true, validFrom: true }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
+  const validFrom = parseDay(parsed.data.validFrom);
+  if (!validFrom) return res.status(400).json({ error: 'Pick a valid date for this rate.' });
+  const id = Number(req.params.id);
+  const before = await prisma.exchangeRate.findUnique({ where: { id } });
+  if (!before) return res.status(404).json({ error: 'Not found' });
+  if (await leavesNoRate(before.currency, id, validFrom)) return res.status(409).json({ error: `${before.currency} would have no rate in use today. Pick today or an earlier day, or add another rate first.` });
+
+  const after = { ratePerInr: parsed.data.ratePerInr, validFrom };
+  const rate = await prisma.exchangeRate.update({ where: { id }, data: after });
+  await recordAuditLog({ entityType: 'ExchangeRate', entityId: id, entityLabel: rate.currency, action: 'UPDATE', before, after, changedById: req.user!.userId });
+  res.json(rate);
+});
+
+exchangeRatesRouter.delete('/:id', requireRight('exchangeRates.delete'), async (req, res) => {
+  const id = Number(req.params.id);
+  const before = await prisma.exchangeRate.findUnique({ where: { id } });
+  if (!before) return res.status(404).json({ error: 'Not found' });
+  if (await leavesNoRate(before.currency, id)) return res.status(409).json({ error: `This is the only ${before.currency} rate in use. Add another one before deleting it.` });
+  await prisma.exchangeRate.delete({ where: { id } });
+  await recordAuditLog({ entityType: 'ExchangeRate', entityId: id, entityLabel: before.currency, action: 'DELETE', before, after: null, changedById: req.user!.userId });
+  res.json({ message: `The ${before.currency} rate was deleted.` });
 });

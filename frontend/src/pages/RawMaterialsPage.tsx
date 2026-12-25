@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import type { RawMaterial, RawMaterialRate } from '../types';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { ImportExportBar } from '../components/ImportExportBar';
@@ -11,11 +11,14 @@ import { useAction } from '../hooks/useAction';
 import { count, date, dayInput, money } from '../lib/format';
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
+import { useRemoval } from '../components/useRemoval';
 
 export function RawMaterialsPage() {
-  const { user } = useAuth();
-  const isSupervisor = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-  const canEnterRates = user?.role === 'PURCHASE' || isSupervisor;
+  const can = useCan();
+  const canAdd = can('rawMaterials.add');
+  const canEdit = can('rawMaterials.edit');
+  const canEnterRates = can('rawMaterials.enterRates');
+  const canApproveRates = can('rawMaterials.approveRates');
 
   const [materials, setMaterials] = useState<RawMaterial[]>([]);
   const [pending, setPending] = useState<RawMaterialRate[]>([]);
@@ -38,20 +41,24 @@ export function RawMaterialsPage() {
 
   function load() {
     api.get<RawMaterial[]>('/raw-materials').then(setMaterials).catch((e) => setError(errorMessage(e)));
-    if (isSupervisor) {
+    if (canApproveRates) {
       api
         .get<RawMaterialRate[]>('/raw-materials/rates/pending')
         .then(setPending)
         .catch((e) => setError(errorMessage(e)));
     }
   }
-  useEffect(load, [isSupervisor]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, [canApproveRates]);
+  const removal = useRemoval({ path: '/raw-materials', right: 'rawMaterials.delete', rows: materials, nameOf: (m) => m.code, reload: load });
+  const hasActions = canEdit || canEnterRates || removal.mayDelete;
 
   // Clears what the last action left on the page, so an old "submitted" never sits above a new error.
   function begin() {
     setError(null);
     setSuccess(null);
     saving.setError(null);
+    removal.clearNotice();
   }
 
   function addMaterial() {
@@ -81,7 +88,7 @@ export function RawMaterialsPage() {
         validFrom,
         validTo: validTo || null,
       });
-      setSuccess(`New rate for ${rateForm.code} submitted. Quotes keep using the current rate until a Supervisor approves it.`);
+      setSuccess(`New rate for ${rateForm.code} submitted. Quotes keep using the current rate until the new one is approved.`);
       setRateForm(null);
       load();
     });
@@ -109,7 +116,7 @@ export function RawMaterialsPage() {
     }
   }
 
-  const filteredMaterials = materials.filter((m) => {
+  const filteredMaterials = removal.shown.filter((m) => {
     if (!filterText.trim()) return true;
     const needle = filterText.trim().toLowerCase();
     return m.code.toLowerCase().includes(needle) || (m.description ?? '').toLowerCase().includes(needle);
@@ -125,7 +132,7 @@ export function RawMaterialsPage() {
     <div>
       <div className="toolbar">
         <h2>Raw materials</h2>
-        {isSupervisor && (
+        {canAdd && (
           <button className="btn primary" onClick={() => { begin(); setNewMaterialForm(true); }}>
             + Add raw material
           </button>
@@ -133,18 +140,20 @@ export function RawMaterialsPage() {
       </div>
       {error && <Alert type="error">{error}</Alert>}
       {success && <Alert type="success">{success}</Alert>}
+      {removal.notice}
 
-      {isSupervisor && (
+      {canEdit && (
         <ImportExportBar
           exportUrl="/raw-materials/export.xlsx"
           exportFilename="raw_materials.xlsx"
           importUrl="/raw-materials/import"
-          canEdit={isSupervisor}
+          canExport
+          canImport={canAdd && canApproveRates}
           onImported={load}
         />
       )}
 
-      {isSupervisor && pending.length > 0 && (
+      {canApproveRates && pending.length > 0 && (
         <div className="panel">
           <h3>{count(pending.length, 'rate')} waiting for approval</h3>
           <table>
@@ -183,6 +192,7 @@ export function RawMaterialsPage() {
 
       <div className="filters">
         <input type="search" placeholder="Code or description" aria-label="Search raw materials" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
+        {removal.toggle}
       </div>
       <div className="panel">
         <table>
@@ -192,41 +202,46 @@ export function RawMaterialsPage() {
               <SortableTh label="Description" sortKey="description" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Rate per kg" sortKey="rate" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
               <SortableTh label="Valid from" sortKey="validFrom" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              {canEnterRates && <th />}
+              {hasActions && <th />}
             </tr>
           </thead>
           <tbody>
             {sortedMaterials.map((m) => (
               <tr key={m.id}>
-                <td>{m.code}</td>
+                <td>
+                  {m.code} {removal.badge(m)}
+                </td>
                 <td className="muted">{m.description}</td>
                 <td className="right mono">{m.currentRate ? money(m.currentRate.pricePerKg, 'INR') : <span className="badge rejected">No rate</span>}</td>
                 <td>
                   {date(m.currentRate?.validFrom)} {m.currentRate?.isStale && <span className="badge pending">Expired, still in use</span>}
                 </td>
-                {canEnterRates && (
+                {hasActions && (
                   <td className="right">
-                    {isSupervisor && (
-                      <button
-                        className="btn small"
-                        style={{ marginRight: 6 }}
-                        onClick={() => { begin(); setEditMaterial({ id: m.id, code: m.code, description: m.description ?? '' }); }}
-                      >
-                        Edit
-                      </button>
+                    {removal.actions(
+                      m,
+                      <>
+                        {canEdit && (
+                          <button className="btn small" onClick={() => { begin(); setEditMaterial({ id: m.id, code: m.code, description: m.description ?? '' }); }}>
+                            Edit
+                          </button>
+                        )}
+                        {canEnterRates && m.active && (
+                          <button
+                            className="btn small"
+                            onClick={() => {
+                              begin();
+                              setRateForm({ materialId: m.id, code: m.code });
+                              setPrice(m.currentRate?.pricePerKg ?? 0);
+                              setValidFrom(dayInput());
+                              setValidTo('');
+                            }}
+                          >
+                            Submit new rate
+                          </button>
+                        )}
+                      </>,
                     )}
-                    <button
-                      className="btn small"
-                      onClick={() => {
-                        begin();
-                        setRateForm({ materialId: m.id, code: m.code });
-                        setPrice(m.currentRate?.pricePerKg ?? 0);
-                        setValidFrom(dayInput());
-                        setValidTo('');
-                      }}
-                    >
-                      Submit new rate
-                    </button>
                   </td>
                 )}
               </tr>
@@ -344,6 +359,7 @@ export function RawMaterialsPage() {
           </div>
         </Modal>
       )}
+      {removal.dialog}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { useAuth } from './AuthContext';
 import { Layout } from './components/Layout';
+import { Needs } from './components/Needs';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { RawMaterialsPage } from './pages/RawMaterialsPage';
@@ -56,6 +57,7 @@ function PerId({ Page }: { Page: () => JSX.Element | null }) {
   return <Page key={id ?? 'new'} />;
 }
 
+// Layout already asks for the right that opens a page's section. These pages need more than that.
 export default function App() {
   return (
     <Routes>
@@ -70,20 +72,20 @@ export default function App() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/quotes" element={<QuotesListPage />} />
         <Route path="/quotes/:id" element={<PerId Page={QuoteDetailPage} />} />
-        <Route path="/quotes/:quoteId/proforma/new" element={<ProformaPage />} />
-        <Route path="/quotes/:quoteId/proforma/:id" element={<PerId Page={ProformaPage} />} />
+        <Route path="/quotes/:quoteId/proforma/new" element={<Needs any={['proformas.add']}><ProformaPage /></Needs>} />
+        <Route path="/quotes/:quoteId/proforma/:id" element={<Needs any={['proformas.view']}><PerId Page={ProformaPage} /></Needs>} />
         <Route path="/templates" element={<TemplatesPage />} />
         <Route path="/library" element={<LibraryPage />} />
-        <Route path="/library/new" element={<DesignEditPage />} />
-        <Route path="/library/import" element={<DesignImportPage />} />
-        <Route path="/library/:id" element={<PerId Page={DesignEditPage} />} />
+        <Route path="/library/new" element={<Needs any={['library.add']}><DesignEditPage /></Needs>} />
+        <Route path="/library/import" element={<Needs any={['library.add', 'library.edit']}><DesignImportPage /></Needs>} />
+        <Route path="/library/:id" element={<Needs any={['library.add', 'library.edit']}><PerId Page={DesignEditPage} /></Needs>} />
         <Route path="/catalogues" element={<CataloguesPage />} />
-        <Route path="/catalogues/new" element={<CatalogueEditPage />} />
+        <Route path="/catalogues/new" element={<Needs any={['catalogues.add']}><CatalogueEditPage /></Needs>} />
         <Route path="/catalogues/:id" element={<PerId Page={CatalogueEditPage} />} />
         <Route path="/raw-materials" element={<RawMaterialsPage />} />
         <Route path="/products" element={<ProductsPage />} />
-        <Route path="/products/new" element={<ProductEditPage />} />
-        <Route path="/products/:id" element={<PerId Page={ProductEditPage} />} />
+        <Route path="/products/new" element={<Needs any={['products.add']}><ProductEditPage /></Needs>} />
+        <Route path="/products/:id" element={<Needs any={['products.edit']}><PerId Page={ProductEditPage} /></Needs>} />
         <Route path="/customers" element={<CustomersPage />} />
         <Route path="/item-types" element={<ItemTypesPage />} />
         <Route path="/processing-charges" element={<ProcessingChargesPage />} />

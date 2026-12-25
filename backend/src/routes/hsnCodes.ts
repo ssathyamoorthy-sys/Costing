@@ -2,13 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { addRemoval, anyLinked } from '../lib/masterRemoval';
 import { recordAuditLog } from '../lib/auditLog';
 
 export const hsnCodesRouter = Router();
 hsnCodesRouter.use(requireAuth);
 
-hsnCodesRouter.get('/', async (_req, res) => {
+hsnCodesRouter.get('/', requireAny('hsnCodes.view', 'quotes.view'), async (_req, res) => {
   res.json(await prisma.hsnCode.findMany({ orderBy: { description: 'asc' } }));
 });
 
@@ -18,10 +19,9 @@ const schema = z.object({
   uom: z.string().min(1),
   dbkPct: z.number().nonnegative(),
   rosctlRodepPct: z.number().nonnegative(),
-  active: z.boolean().optional(),
 });
 
-hsnCodesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+hsnCodesRouter.post('/', requireRight('hsnCodes.add'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const hsn = await prisma.hsnCode.create({ data: parsed.data });
@@ -37,7 +37,7 @@ hsnCodesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =>
   res.status(201).json(hsn);
 });
 
-hsnCodesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+hsnCodesRouter.put('/:id', requireRight('hsnCodes.edit'), async (req, res) => {
   const parsed = schema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -56,4 +56,14 @@ hsnCodesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) 
     changedById: req.user!.userId,
   });
   res.json(hsn);
+});
+
+addRemoval(hsnCodesRouter, {
+  right: 'hsnCodes.delete',
+  entityType: 'HsnCode',
+  label: (h: { hsCode: string; description: string }) => `${h.hsCode} - ${h.description}`,
+  find: (id) => prisma.hsnCode.findUnique({ where: { id } }),
+  inUse: async (id) => anyLinked(await prisma.hsnCode.findUnique({ where: { id }, select: { _count: { select: { quoteLineItems: true } } } })),
+  remove: (id) => prisma.hsnCode.delete({ where: { id } }),
+  setActive: (id, active) => prisma.hsnCode.update({ where: { id }, data: { active } }),
 });

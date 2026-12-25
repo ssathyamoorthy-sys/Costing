@@ -2,13 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
 import { recordAuditLog } from '../lib/auditLog';
 
 export const generalSettingsRouter = Router();
 generalSettingsRouter.use(requireAuth);
 
-generalSettingsRouter.get('/', async (_req, res) => {
+generalSettingsRouter.get('/', requireAny('generalSettings.view', 'quotes.view'), async (_req, res) => {
   res.json(await prisma.generalSetting.findMany({ orderBy: { key: 'asc' } }));
 });
 
@@ -17,7 +17,7 @@ const schema = z.object({ value: z.string().trim().max(2000) });
 // Printed on proforma invoices, one item per line. Optional, so these may be emptied again.
 const PRINTED_TEXT = ['companyDetails', 'proformaBankDetails'];
 
-generalSettingsRouter.put('/:key', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+generalSettingsRouter.put('/:key', requireRight('generalSettings.edit'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const key = req.params.key;

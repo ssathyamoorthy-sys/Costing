@@ -14,6 +14,8 @@ export function setToken(token: string | null) {
 // Fired on window when the server says the session is over (expired, or the account was changed), so the
 // app can return to the sign-in page instead of failing one request after another.
 export const SESSION_ENDED = 'session-ended';
+// Fired when the server refuses something: an Admin may have changed this person's rights since the page opened.
+export const REFUSED = 'request-refused';
 
 function messageFrom(status: number, body: any): string {
   const error = body?.error;
@@ -61,6 +63,7 @@ async function send(method: string, path: string, body?: BodyInit, contentType?:
     setToken(null);
     window.dispatchEvent(new Event(SESSION_ENDED));
   }
+  if (res.status === 403) window.dispatchEvent(new Event(REFUSED));
   throw error;
 }
 

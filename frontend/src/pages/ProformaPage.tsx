@@ -75,7 +75,7 @@ export function ProformaPage() {
     );
   }
 
-  const { proforma, quote, quotedItems, mayChange } = data;
+  const { proforma, quote, quotedItems, mayChange, mayCancel } = data;
   const { currency } = proforma;
   const payload = payloadOf(form, rows);
   const dirty = !id || JSON.stringify(payload) !== savedAs;
@@ -127,7 +127,7 @@ export function ProformaPage() {
           {proforma.status === 'CANCELLED' && <span className="badge rejected">Cancelled</span>}
         </h2>
         <div className="action-group">
-          {id && mayChange && (
+          {id && mayCancel && (
             <button className="btn danger-ghost" disabled={busy} onClick={() => setCancelling(true)}>
               Cancel proforma
             </button>
@@ -366,7 +366,7 @@ export function ProformaPage() {
               <label>
                 Bank details <span className="muted">one per line</span>
               </label>
-              <textarea rows={5} value={form.bankDetails} onChange={set('bankDetails')} placeholder={mayChange ? 'A Supervisor can fill these in once, under General settings' : undefined} />
+              <textarea rows={5} value={form.bankDetails} onChange={set('bankDetails')} placeholder={mayChange ? 'Can be filled in once for all, under General settings' : undefined} />
             </Field>
           </div>
         </div>

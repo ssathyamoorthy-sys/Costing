@@ -1,26 +1,12 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../AuthContext';
+import { useAuth, useCan } from '../AuthContext';
 import { api, errorMessage } from '../api';
 import { Alert } from '../components/Alert';
 import { StatusBadge } from '../components/StatusBadge';
 import { count, daysAgo, money } from '../lib/format';
 import { quoteValue, shortQuoteNo } from '../lib/quoteStatus';
-import type { Design, Quote, RawMaterial, Role, User } from '../types';
-
-const ACTIONS: Record<Role, { to: string; label: string }[]> = {
-  ADMIN: [{ to: '/quotes', label: 'All quotes' }],
-  SUPERVISOR: [{ to: '/quotes', label: 'All quotes' }],
-  MERCHANDISER: [{ to: '/quotes', label: 'My quotes' }],
-  SENIOR_MERCHANDISER: [{ to: '/quotes', label: "My and my team's quotes" }],
-  FINANCE_MANAGER: [{ to: '/quotes', label: 'All quotes' }],
-  PURCHASE: [{ to: '/raw-materials', label: 'Raw material rates' }],
-  DESIGNER: [
-    { to: '/library/new', label: 'Add a design' },
-    { to: '/library/import', label: 'Import from Excel' },
-    { to: '/library', label: 'Open the library' },
-  ],
-};
+import type { Design, Quote, RawMaterial, User } from '../types';
 
 const STAGES: { label: string; status: string; tone: string }[] = [
   { label: 'Draft', status: 'DRAFT', tone: '#8a94a6' },
@@ -30,55 +16,101 @@ const STAGES: { label: string; status: string; tone: string }[] = [
   { label: 'Order received', status: 'CONVERTED_TO_ORDER', tone: '#1b2560' },
 ];
 
+type Can = ReturnType<typeof useCan>;
+
 // What this person has to act on, most pressing first. Everything else is a click away in the list.
-function waitingFor(user: User, quotes: Quote[]): { title: string; empty: string; quotes: Quote[] } {
+function waitingFor(user: User, can: Can, quotes: Quote[]): { title: string; empty: string; quotes: Quote[] } {
   const mine = quotes.filter((q) => q.owner.id === user.id);
   const by = (list: Quote[], ...statuses: string[]) => statuses.flatMap((s) => list.filter((q) => q.status === s).sort((a, b) => (a.submittedAt ?? a.createdAt).localeCompare(b.submittedAt ?? b.createdAt)));
-  switch (user.role) {
-    case 'SUPERVISOR':
-    case 'ADMIN':
-      return { title: 'Waiting for approval', empty: 'No quotes are waiting for approval.', quotes: by(quotes, 'PENDING_APPROVAL') };
-    case 'SENIOR_MERCHANDISER':
-      return {
-        title: 'Yours to act on, and your team waiting for approval',
-        empty: 'Nothing is waiting on you or your team.',
-        quotes: [...by(mine, 'RETURNED', 'APPROVED', 'DRAFT'), ...by(quotes.filter((q) => q.owner.id !== user.id), 'PENDING_APPROVAL')],
-      };
-    case 'FINANCE_MANAGER':
-      return {
-        title: 'Purchase order on file, not yet locked',
-        empty: 'No quote is ready to lock. One appears here when its purchase order has been uploaded.',
-        quotes: quotes.filter((q) => q.purchaseOrderFileName && !q.locked),
-      };
-    default:
-      return { title: 'Yours to act on', empty: 'Nothing is waiting on you.', quotes: by(mine, 'RETURNED', 'APPROVED', 'DRAFT') };
+  if (can('quotes.approve')) return { title: 'Waiting for approval', empty: 'No quotes are waiting for approval.', quotes: by(quotes, 'PENDING_APPROVAL') };
+
+  const toLock = can('quotes.lock') ? quotes.filter((q) => q.purchaseOrderFileName && !q.locked) : [];
+  const toDo = by(mine, 'RETURNED', 'APPROVED', 'DRAFT');
+  if (can('quotes.return')) {
+    const team = by(quotes.filter((q) => q.owner.id !== user.id), 'PENDING_APPROVAL');
+    return { title: 'Yours to act on, and your team waiting for approval', empty: 'Nothing is waiting on you or your team.', quotes: [...new Set([...toDo, ...team, ...toLock])] };
   }
+  if (can('quotes.edit')) return { title: 'Yours to act on', empty: 'Nothing is waiting on you.', quotes: [...new Set([...toDo, ...toLock])] };
+  if (can('quotes.lock')) {
+    return {
+      title: 'Purchase order on file, not yet locked',
+      empty: 'No quote is ready to lock. One appears here when its purchase order has been uploaded.',
+      quotes: toLock,
+    };
+  }
+  return { title: 'Latest quotes', empty: 'No quotes yet.', quotes: [...quotes].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
 }
 
 const SHOWN = 8;
 
-function QuotesDashboard({ user }: { user: User }) {
-  const navigate = useNavigate();
-  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+/** Yarn rates to approve and products that can't be costed, for whoever deals with them. */
+function MastersToCheck() {
+  const can = useCan();
   const [todo, setTodo] = useState<{ rates: number; products: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const canReview = user.role === 'SUPERVISOR' || user.role === 'ADMIN';
+  const approves = can('rawMaterials.approveRates');
+  const completes = can('products.edit');
+
+  useEffect(() => {
+    if (!approves && !completes) return;
+    Promise.all([approves ? api.get<unknown[]>('/raw-materials/rates/pending') : [], completes ? api.get<{ count: number }>('/products/incomplete-count') : { count: 0 }])
+      .then(([rates, products]) => setTodo({ rates: rates.length, products: products.count }))
+      .catch((e) => setError(errorMessage(e)));
+  }, [approves, completes]);
+
+  if (error) return <Alert type="error">{error}</Alert>;
+  if (!todo || (!approves && !completes)) return null;
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h3>Masters to check</h3>
+      </div>
+      {todo.rates + todo.products === 0 ? (
+        <p className="muted" style={{ margin: 0 }}>
+          Every rate is approved and every product can be costed.
+        </p>
+      ) : (
+        <ul className="todo">
+          {todo.rates > 0 && (
+            <li>
+              <Link to="/raw-materials">
+                <span className="t">Raw material rates to approve</span>
+                <span className="n">{todo.rates}</span>
+              </Link>
+            </li>
+          )}
+          {todo.products > 0 && (
+            <li>
+              <Link to="/products">
+                <span className="t">Products missing cost inputs</span>
+                <span className="n">{todo.products}</span>
+              </Link>
+            </li>
+          )}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function QuotesDashboard({ user }: { user: User }) {
+  const can = useCan();
+  const navigate = useNavigate();
+  const [quotes, setQuotes] = useState<Quote[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const canReview = can('quotes.approve');
 
   useEffect(() => {
     api
       .get<Quote[]>('/quotes')
       .then(setQuotes)
       .catch((e) => setError(errorMessage(e)));
-    if (!canReview) return;
-    Promise.all([api.get<unknown[]>('/raw-materials/rates/pending'), api.get<{ count: number }>('/products/incomplete-count')])
-      .then(([rates, products]) => setTodo({ rates: rates.length, products: products.count }))
-      .catch((e) => setError(errorMessage(e)));
-  }, [canReview]);
+  }, []);
 
   if (error) return <Alert type="error">{error}</Alert>;
   if (!quotes) return <p className="muted">Loading...</p>;
 
-  const waiting = waitingFor(user, quotes);
+  const waiting = waitingFor(user, can, quotes);
   return (
     <>
       <nav className="stages" style={{ '--n': STAGES.length } as CSSProperties} aria-label="Quotes by stage">
@@ -137,43 +169,13 @@ function QuotesDashboard({ user }: { user: User }) {
           )}
         </section>
 
-        {canReview && todo && (
-          <section className="panel">
-            <div className="panel-head">
-              <h3>Masters to check</h3>
-            </div>
-            {todo.rates + todo.products === 0 ? (
-              <p className="muted" style={{ margin: 0 }}>
-                Every rate is approved and every product can be costed.
-              </p>
-            ) : (
-              <ul className="todo">
-                {todo.rates > 0 && (
-                  <li>
-                    <Link to="/raw-materials">
-                      <span className="t">Raw material rates to approve</span>
-                      <span className="n">{todo.rates}</span>
-                    </Link>
-                  </li>
-                )}
-                {todo.products > 0 && (
-                  <li>
-                    <Link to="/products">
-                      <span className="t">Products missing cost inputs</span>
-                      <span className="n">{todo.products}</span>
-                    </Link>
-                  </li>
-                )}
-              </ul>
-            )}
-          </section>
-        )}
+        <MastersToCheck />
       </div>
     </>
   );
 }
 
-function PurchaseDashboard() {
+function RatesToRenew() {
   const [materials, setMaterials] = useState<RawMaterial[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -193,7 +195,7 @@ function PurchaseDashboard() {
       </div>
       {overdue.length === 0 ? (
         <p className="muted" style={{ margin: 0 }}>
-          All {count(materials.length, 'raw material')} have a rate that is valid today. A new rate needs a Supervisor's approval before quotes use it.
+          All {count(materials.length, 'raw material')} have a rate that is valid today. A new rate has to be approved before quotes use it.
         </p>
       ) : (
         <ul className="todo">
@@ -211,7 +213,8 @@ function PurchaseDashboard() {
   );
 }
 
-function DesignerDashboard() {
+function DraftDesigns() {
+  const publishes = useCan()('library.edit');
   const [designs, setDesigns] = useState<Design[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -244,7 +247,7 @@ function DesignerDashboard() {
                 <span className="t">
                   {d.code}, {d.name}
                 </span>
-                <span className="muted">{d.photoIds.length === 0 ? 'Needs photos' : 'Waiting for a Supervisor to publish it'}</span>
+                <span className="muted">{d.photoIds.length === 0 ? 'Needs photos' : publishes ? 'Ready to publish' : 'Waiting to be published'}</span>
               </Link>
             </li>
           ))}
@@ -256,21 +259,37 @@ function DesignerDashboard() {
 
 export function Dashboard() {
   const { user } = useAuth();
+  const can = useCan();
   if (!user) return null;
+
+  // Somebody who approves rates, or publishes designs, has those among a day's quotes already.
+  const quotes = can('quotes.view');
+  const rates = can('rawMaterials.enterRates') && !(quotes && can('rawMaterials.approveRates'));
+  const drafts = (can('library.add') || can('library.edit')) && !(quotes && can('library.edit'));
+  const links = [
+    quotes && { to: '/quotes', label: { all: 'All quotes', team: "My and my team's quotes", own: 'My quotes', yes: '', no: '' }[user.rights['quotes.view']] },
+    rates && { to: '/raw-materials', label: 'Raw material rates' },
+    drafts && can('library.add') && { to: '/library/new', label: 'Add a design' },
+    drafts && { to: '/library/import', label: 'Import from Excel' },
+    drafts && { to: '/library', label: 'Open the library' },
+  ].filter((l) => !!l);
 
   return (
     <div>
       <div className="toolbar">
         <h2>Welcome, {user.name}</h2>
         <div className="tag-row">
-          {ACTIONS[user.role].map((l, i) => (
+          {links.map((l, i) => (
             <Link key={l.to} to={l.to} className={`btn${i === 0 ? ' primary' : ''}`}>
               {l.label}
             </Link>
           ))}
         </div>
       </div>
-      {user.role === 'PURCHASE' ? <PurchaseDashboard /> : user.role === 'DESIGNER' ? <DesignerDashboard /> : <QuotesDashboard user={user} />}
+      {quotes ? <QuotesDashboard user={user} /> : <MastersToCheck />}
+      {rates && <RatesToRenew />}
+      {drafts && <DraftDesigns />}
+      {!quotes && !rates && !drafts && <p className="muted">Open a page from the menu.</p>}
     </div>
   );
 }

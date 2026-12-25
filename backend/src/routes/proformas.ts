@@ -6,21 +6,22 @@ import { recordAuditLog } from '../lib/auditLog';
 import { parseDay } from '../lib/dates';
 import { computeFreightAllocation } from '../costing/freightAllocation';
 import { itemKey, nextPiNo, quantitiesByItem, quotedItems, totalOf, type ItemFacts, type QuotedItem } from '../lib/proforma';
-import { mayHandle, visibilityError } from '../lib/quoteAccess';
+import type { CurrentUser } from '../lib/currentUser';
+import { mayHandle, NOT_VISIBLE, sees } from '../lib/quoteAccess';
+import { can } from '../lib/rights';
 import { STANDARD_TERMS } from '../lib/standardTerms';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireRight } from '../middleware/auth';
 import { generateProformaPdf, proformaNumber } from '../pdf/proformaPdf';
 
 export const proformasRouter = Router();
 proformasRouter.use(requireAuth);
-
-type User = Express.Request['user'];
+proformasRouter.use(requireRight('proformas.view'));
 
 // A proforma follows a quotation the customer already holds.
 const AFTER_SENDING = ['SENT', 'CONVERTED_TO_ORDER'];
 const NOT_SENT = 'A proforma invoice can be made once the quote has been marked as sent to the customer.';
-const NOT_ALLOWED = 'Only the person this quote is assigned to, a Supervisor or an Admin can make or change its proforma invoices.';
+const NOT_ALLOWED = "This quote is with someone else, and your rights don't include working on other people's quotes.";
 
 const quoteForItems = {
   id: true,
@@ -71,15 +72,15 @@ type Quote = Prisma.QuoteGetPayload<{ select: typeof quoteForItems }>;
 type Refusal = { status: number; error: string };
 const refused = (x: object): x is Refusal => 'error' in x;
 
-async function loadQuote(quoteId: number, user: User): Promise<Quote | Refusal> {
+async function loadQuote(quoteId: number, user: CurrentUser): Promise<Quote | Refusal> {
   const quote = await prisma.quote.findUnique({ where: { id: quoteId }, select: quoteForItems });
   if (!quote) return { status: 404, error: 'Quote not found' };
-  return (await visibilityError(quote, user!)) ?? quote;
+  return sees(quote, user) ? quote : { status: 403, error: NOT_VISIBLE };
 }
 
-/** Why this person can't make or change a proforma of this quote now, or null if they can. */
-function changeRefusal(quote: Quote, user: User): Refusal | null {
-  if (!mayHandle(quote, user!)) return { status: 403, error: NOT_ALLOWED };
+/** Why the proformas of this quote can't be made or changed now by this person, or null if they can. */
+function changeRefusal(quote: Quote, user: CurrentUser): Refusal | null {
+  if (!mayHandle(quote, user)) return { status: 403, error: NOT_ALLOWED };
   if (!AFTER_SENDING.includes(quote.status)) return { status: 409, error: NOT_SENT };
   return null;
 }
@@ -100,25 +101,26 @@ const withItems = {
   updatedBy: { select: { name: true } },
 } satisfies Prisma.ProformaInvoiceInclude;
 
-async function loadProforma(id: number, user: User) {
+async function loadProforma(id: number, user: CurrentUser) {
   const proforma = await prisma.proformaInvoice.findUnique({ where: { id }, include: withItems });
   if (!proforma) return { status: 404, error: 'Proforma invoice not found' };
   const quote = await loadQuote(proforma.quoteId, user);
   return refused(quote) ? quote : { proforma, quote };
 }
 
-async function forEditing({ proforma, quote }: { proforma: ProformaInvoice & { items: ProformaInvoiceItem[] }; quote: Quote }, user: User) {
+async function forEditing({ proforma, quote }: { proforma: ProformaInvoice & { items: ProformaInvoiceItem[] }; quote: Quote }, user: CurrentUser) {
   return {
     proforma: { ...proforma, number: proformaNumber(proforma), total: totalOf(proforma.items) },
     quote: { id: quote.id, quoteNo: quote.quoteNo, customerName: quote.customer.name },
     quotedItems: await itemsToInvoice(quote, proforma.id),
-    mayChange: proforma.status === 'ACTIVE' && !changeRefusal(quote, user),
+    mayChange: proforma.status === 'ACTIVE' && can(user, 'proformas.edit') && !changeRefusal(quote, user),
+    mayCancel: proforma.status === 'ACTIVE' && can(user, 'proformas.delete') && mayHandle(quote, user),
   };
 }
 
 // The proformas of one quote, newest first, and whether this person can add one.
 proformasRouter.get('/', async (req, res) => {
-  const quote = await loadQuote(Number(req.query.quoteId), req.user);
+  const quote = await loadQuote(Number(req.query.quoteId), req.user!);
   if (refused(quote)) return res.status(quote.status).json({ error: quote.error });
   const proformas = await prisma.proformaInvoice.findMany({ where: { quoteId: quote.id }, include: withItems, orderBy: { id: 'desc' } });
   const items = await itemsToInvoice(quote);
@@ -126,15 +128,15 @@ proformasRouter.get('/', async (req, res) => {
     proformas: proformas.map(({ items: rows, ...p }) => ({ ...p, number: proformaNumber(p), qty: rows.reduce((s, i) => s + i.qty, 0), total: totalOf(rows) })),
     quotedQty: items.reduce((s, i) => s + i.quotedQty, 0),
     leftQty: items.reduce((s, i) => s + Math.max(0, i.quotedQty - i.onOthers), 0),
-    mayCreate: !changeRefusal(quote, req.user),
+    mayCreate: can(req.user!, 'proformas.add') && !changeRefusal(quote, req.user!),
   });
 });
 
 // A new proforma, filled in with whatever other proformas do not cover yet. Nothing is saved.
-proformasRouter.get('/draft', async (req, res) => {
-  const quote = await loadQuote(Number(req.query.quoteId), req.user);
+proformasRouter.get('/draft', requireRight('proformas.add'), async (req, res) => {
+  const quote = await loadQuote(Number(req.query.quoteId), req.user!);
   if (refused(quote)) return res.status(quote.status).json({ error: quote.error });
-  const refusal = changeRefusal(quote, req.user);
+  const refusal = changeRefusal(quote, req.user!);
   if (refusal) return res.status(refusal.status).json({ error: refusal.error });
 
   // The customer record holds no address, so the buyer's details come from their last proforma.
@@ -158,6 +160,7 @@ proformasRouter.get('/draft', async (req, res) => {
     quote: { id: quote.id, quoteNo: quote.quoteNo, customerName: quote.customer.name },
     quotedItems: items,
     mayChange: true,
+    mayCancel: false,
   });
 });
 
@@ -240,10 +243,10 @@ class RowError extends Error {}
 const itemsText = (rows: { itemName: string; size: string; color: string; qty: number; unitPrice: number }[]) =>
   rows.map((r) => `${r.itemName} ${r.size} ${r.color}: ${r.qty} at ${r.unitPrice.toFixed(2)}`).join('; ');
 
-proformasRouter.post('/', async (req, res) => {
-  const quote = await loadQuote(Number(req.body?.quoteId), req.user);
+proformasRouter.post('/', requireRight('proformas.add'), async (req, res) => {
+  const quote = await loadQuote(Number(req.body?.quoteId), req.user!);
   if (refused(quote)) return res.status(quote.status).json({ error: quote.error });
-  const refusal = changeRefusal(quote, req.user);
+  const refusal = changeRefusal(quote, req.user!);
   if (refusal) return res.status(refusal.status).json({ error: refusal.error });
   const parsed = proformaSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
@@ -275,7 +278,7 @@ proformasRouter.post('/', async (req, res) => {
         after: { buyerName: proforma.buyerName, items: itemsText(proforma.items) },
         changedById: userId,
       });
-      return res.status(201).json(await forEditing({ proforma, quote }, req.user));
+      return res.status(201).json(await forEditing({ proforma, quote }, req.user!));
     } catch (e) {
       // Two people saving at the same moment were given the same number: take the next one.
       if (attempt < 5 && e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') continue;
@@ -285,16 +288,16 @@ proformasRouter.post('/', async (req, res) => {
 });
 
 proformasRouter.get('/:id', async (req, res) => {
-  const found = await loadProforma(Number(req.params.id), req.user);
+  const found = await loadProforma(Number(req.params.id), req.user!);
   if (refused(found)) return res.status(found.status).json({ error: found.error });
-  res.json(await forEditing(found, req.user));
+  res.json(await forEditing(found, req.user!));
 });
 
-proformasRouter.put('/:id', async (req, res) => {
-  const found = await loadProforma(Number(req.params.id), req.user);
+proformasRouter.put('/:id', requireRight('proformas.edit'), async (req, res) => {
+  const found = await loadProforma(Number(req.params.id), req.user!);
   if (refused(found)) return res.status(found.status).json({ error: found.error });
   const { proforma: before, quote } = found;
-  const refusal = changeRefusal(quote, req.user);
+  const refusal = changeRefusal(quote, req.user!);
   if (refusal) return res.status(refusal.status).json({ error: refusal.error });
   if (before.status === 'CANCELLED') return res.status(409).json({ error: 'This proforma invoice is cancelled. Create a new one instead.' });
   // Someone else saved it after this page was opened: their change must not disappear unseen.
@@ -333,12 +336,12 @@ proformasRouter.put('/:id', async (req, res) => {
     after: logged(proforma),
     changedById: userId,
   });
-  res.json(await forEditing({ proforma, quote }, req.user));
+  res.json(await forEditing({ proforma, quote }, req.user!));
 });
 
 // Cancelled, not deleted: the buyer may hold the paper, and its number is never used again.
-proformasRouter.post('/:id/cancel', async (req, res) => {
-  const found = await loadProforma(Number(req.params.id), req.user);
+proformasRouter.post('/:id/cancel', requireRight('proformas.delete'), async (req, res) => {
+  const found = await loadProforma(Number(req.params.id), req.user!);
   if (refused(found)) return res.status(found.status).json({ error: found.error });
   const { proforma: before, quote } = found;
   if (!mayHandle(quote, req.user!)) return res.status(403).json({ error: NOT_ALLOWED });
@@ -354,11 +357,11 @@ proformasRouter.post('/:id/cancel', async (req, res) => {
     after: { status: proforma.status },
     changedById: userId,
   });
-  res.json(await forEditing({ proforma, quote }, req.user));
+  res.json(await forEditing({ proforma, quote }, req.user!));
 });
 
 proformasRouter.get('/:id/pdf', async (req, res) => {
-  const found = await loadProforma(Number(req.params.id), req.user);
+  const found = await loadProforma(Number(req.params.id), req.user!);
   if (refused(found)) return res.status(found.status).json({ error: found.error });
   const { proforma, quote } = found;
   const company = await prisma.generalSetting.findUnique({ where: { key: 'companyDetails' } });

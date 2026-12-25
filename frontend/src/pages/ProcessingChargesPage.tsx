@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import type { ProcessingCharge } from '../types';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SortableTh } from '../components/SortableTh';
@@ -9,13 +9,14 @@ import { useSortableTable } from '../hooks/useSortableTable';
 import { useAction } from '../hooks/useAction';
 import { money } from '../lib/format';
 import { Field } from '../components/Field';
+import { useRemoval } from '../components/useRemoval';
 import { NumberInput } from '../components/NumberInput';
 
 const empty = { color: '', ratePerKg: 0 };
 
 export function ProcessingChargesPage() {
-  const { user } = useAuth();
-  const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const can = useCan();
+  const canEdit = can('processingCharges.edit');
   const [items, setItems] = useState<ProcessingCharge[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ProcessingCharge | null>(null);
@@ -27,20 +28,24 @@ export function ProcessingChargesPage() {
     api.get<ProcessingCharge[]>('/processing-charges').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
+  const removal = useRemoval({ path: '/processing-charges', right: 'processingCharges.delete', rows: items, nameOf: (it) => it.color, reload: load });
+  const hasActions = canEdit || removal.mayDelete;
 
-  const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(items, {
+  const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(removal.shown, {
     color: (c) => c.color,
     ratePerKg: (c) => c.ratePerKg,
   });
 
   function openNew() {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(null);
     setForm(empty);
     setShowForm(true);
   }
   function openEdit(it: ProcessingCharge) {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(it);
     setForm({ color: it.color, ratePerKg: it.ratePerKg });
     setShowForm(true);
@@ -59,7 +64,7 @@ export function ProcessingChargesPage() {
     <div>
       <div className="toolbar">
         <h2>Processing charges</h2>
-        {canEdit && (
+        {can('processingCharges.add') && (
           <button className="btn primary" onClick={openNew}>
             + Add colour
           </button>
@@ -67,25 +72,34 @@ export function ProcessingChargesPage() {
       </div>
       <p className="muted">The dyeing charge for each colour. A piece-dyed set on a quote takes its charge from here, so its colour must be on this list.</p>
       {error && <Alert type="error">{error}</Alert>}
+      {removal.notice}
+      {removal.toggle}
       <div className="panel">
         <table>
           <thead>
             <tr>
               <SortableTh label="Colour" sortKey="color" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Rate per kg" sortKey="ratePerKg" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              {canEdit && <th />}
+              {hasActions && <th />}
             </tr>
           </thead>
           <tbody>
             {sorted.map((it) => (
               <tr key={it.id}>
-                <td>{it.color}</td>
+                <td>
+                  {it.color} {removal.badge(it)}
+                </td>
                 <td className="right mono">{money(it.ratePerKg, 'INR')}</td>
-                {canEdit && (
+                {hasActions && (
                   <td className="right">
-                    <button className="btn small" onClick={() => openEdit(it)}>
-                      Edit
-                    </button>
+                    {removal.actions(
+                      it,
+                      canEdit && (
+                        <button className="btn small" onClick={() => openEdit(it)}>
+                          Edit
+                        </button>
+                      ),
+                    )}
                   </td>
                 )}
               </tr>
@@ -123,6 +137,7 @@ export function ProcessingChargesPage() {
           </div>
         </Modal>
       )}
+      {removal.dialog}
     </div>
   );
 }

@@ -1,39 +1,30 @@
 import type { NextFunction, Request, Response } from 'express';
-import { verifyToken, type JwtPayload, type Role } from '../lib/auth';
-import { prisma } from '../lib/prisma';
+import { verifyToken } from '../lib/auth';
+import { loadPerson, type CurrentUser } from '../lib/currentUser';
+import { can, rightLabel, type Right } from '../lib/rights';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
-      user?: JwtPayload;
+      user?: CurrentUser;
     }
   }
 }
 
-// Who is making this request, going by the user record as it is now rather than by what the token
-// said at sign-in: a token lasts 12 hours, and someone deactivated or moved to another role must lose
-// their old access straight away. Null when there is no valid token or the account is gone/inactive.
-// Looked up once per request, however many middlewares ask.
-const identified = new WeakMap<Request, Promise<JwtPayload | null>>();
-function identify(req: Request): Promise<JwtPayload | null> {
-  let found = identified.get(req);
-  if (!found) {
-    found = (async () => {
-      const header = req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return null;
-      let userId: number;
-      try {
-        userId = verifyToken(header.slice('Bearer '.length)).userId;
-      } catch {
-        return null;
-      }
-      const user = await prisma.user.findUnique({ where: { id: userId }, select: { username: true, role: true, active: true } });
-      return user?.active ? { userId, username: user.username, role: user.role as Role } : null;
-    })();
-    identified.set(req, found);
+// Who is making this request and what they may do, going by the records as they are now rather than by
+// what the token said at sign-in: a token lasts 12 hours, and someone deactivated, moved to another role
+// or given other rights must lose their old access straight away.
+async function identify(req: Request): Promise<CurrentUser | null> {
+  const header = req.headers.authorization;
+  if (!header?.startsWith('Bearer ')) return null;
+  let userId: number;
+  try {
+    userId = verifyToken(header.slice('Bearer '.length)).userId;
+  } catch {
+    return null;
   }
-  return found;
+  return loadPerson(userId);
 }
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
@@ -43,26 +34,27 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   next();
 }
 
-// A Designer works only in the product library: photos and specifications, never a cost, a
-// quote or a customer. Rather than trusting every other route to remember to exclude them (many
-// reads are open to any signed-in user because merchandisers need them), this denies the whole
-// API to a Designer except the few areas they use. Runs before every router, so a route added
-// later is closed to them by default.
-const DESIGNER_ALLOWED_PREFIXES = ['/designs', '/auth', '/notifications', '/health'];
-export async function designerLockout(req: Request, res: Response, next: NextFunction) {
-  const user = await identify(req);
-  if (user?.role !== 'DESIGNER') return next(); // not signed in - each router answers 401 itself
-  const allowed = DESIGNER_ALLOWED_PREFIXES.some((p) => req.path === p || req.path.startsWith(p + '/'));
-  if (!allowed) return res.status(403).json({ error: 'Your role only has access to the Product Library' });
-  next();
+const refuse = (res: Response, ...missing: Right[]) =>
+  res.status(403).json({ error: `Your rights don't include this (${missing.map(rightLabel).join(', or ')}). Ask an Admin if you need it.` });
+
+/** Lets through whoever has this right. */
+export const requireRight = (right: Right) => requireAny(right);
+
+/** Lets through whoever has at least one of these rights. */
+export function requireAny(...rights: Right[]) {
+  return (req: Request, res: Response, next: NextFunction) => (rights.some((r) => can(req.user!, r)) ? next() : refuse(res, ...rights));
 }
 
-export function requireRole(...roles: Role[]) {
+/** Lets through whoever has every one of these rights. */
+export function requireAll(...rights: Right[]) {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ error: `Requires role: ${roles.join(' or ')}` });
-    }
-    next();
+    const missing = rights.find((r) => !can(req.user!, r));
+    return missing ? refuse(res, missing) : next();
   };
+}
+
+/** Users and what they may do: always an Admin, whatever the rights grid says. */
+export function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (req.user!.role !== 'ADMIN') return res.status(403).json({ error: 'Only an Admin can manage users and rights.' });
+  next();
 }

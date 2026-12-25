@@ -3,10 +3,13 @@ import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAll, requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { recordAuditLog } from '../lib/auditLog';
+import { addRemoval, anyLinked } from '../lib/masterRemoval';
+import { can } from '../lib/rights';
 import { resolveCurrentRate } from '../lib/rates';
 import { parseDay, startOfDay } from '../lib/dates';
-import { notifyRole, notifyUser } from '../lib/notify';
+import { notifyUser, notifyWhoever } from '../lib/notify';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { numberCell } from '../xlsx/importValues';
 
@@ -15,9 +18,12 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 export const rawMaterialsRouter = Router();
 rawMaterialsRouter.use(requireAuth);
 
-// --- Raw material catalogue (Supervisor maintains the list of yarn types) ---
+// --- Raw material catalogue (the list of yarn types) ---
 
-rawMaterialsRouter.get('/', async (_req, res) => {
+// Quotes and products are made from this list, and reports use it, so whoever works on those reads it as well.
+const readers = requireAny('rawMaterials.view', 'products.view', 'quotes.view', 'reports.view');
+
+rawMaterialsRouter.get('/', readers, async (_req, res) => {
   const materials = await prisma.rawMaterial.findMany({ orderBy: { code: 'asc' } });
   const withRates = await Promise.all(
     materials.map(async (m) => ({ ...m, currentRate: await resolveCurrentRate(m.id) })),
@@ -30,24 +36,39 @@ const materialSchema = z.object({
   description: z.string().optional(),
 });
 
-rawMaterialsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+rawMaterialsRouter.post('/', requireRight('rawMaterials.add'), async (req, res) => {
   const parsed = materialSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const material = await prisma.rawMaterial.create({ data: parsed.data });
+  await recordAuditLog({ entityType: 'RawMaterial', entityId: material.id, entityLabel: material.code, action: 'CREATE', before: null, after: parsed.data, changedById: req.user!.userId });
   res.status(201).json(material);
 });
 
-rawMaterialsRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+rawMaterialsRouter.put('/:id', requireRight('rawMaterials.edit'), async (req, res) => {
   const parsed = materialSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
-  const material = await prisma.rawMaterial.update({ where: { id: Number(req.params.id) }, data: parsed.data });
+  const id = Number(req.params.id);
+  const before = await prisma.rawMaterial.findUnique({ where: { id } });
+  if (!before) return res.status(404).json({ error: 'Not found' });
+  const material = await prisma.rawMaterial.update({ where: { id }, data: parsed.data });
+  await recordAuditLog({ entityType: 'RawMaterial', entityId: id, entityLabel: material.code, action: 'UPDATE', before, after: parsed.data, changedById: req.user!.userId });
   res.json(material);
+});
+
+addRemoval(rawMaterialsRouter, {
+  right: 'rawMaterials.delete',
+  entityType: 'RawMaterial',
+  label: (m: { code: string }) => m.code,
+  find: (id) => prisma.rawMaterial.findUnique({ where: { id } }),
+  inUse: async (id) => anyLinked(await prisma.rawMaterial.findUnique({ where: { id }, select: { _count: { select: { components: true, segmentYarn: true, overrides: true, templateSegmentYarn: true } } } })),
+  remove: (id) => prisma.$transaction([prisma.rawMaterialRate.deleteMany({ where: { rawMaterialId: id } }), prisma.rawMaterial.delete({ where: { id } })]),
+  setActive: (id, active) => prisma.rawMaterial.update({ where: { id }, data: { active } }),
 });
 
 // --- Bulk import / export (xlsx) ---
 
-rawMaterialsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
-  const materials = await prisma.rawMaterial.findMany({ orderBy: { code: 'asc' } });
+rawMaterialsRouter.get('/export.xlsx', requireRight('rawMaterials.edit'), async (_req, res) => {
+  const materials = await prisma.rawMaterial.findMany({ where: { active: true }, orderBy: { code: 'asc' } });
   const rows = await Promise.all(
     materials.map(async (m) => {
       const rate = await resolveCurrentRate(m.id);
@@ -71,7 +92,8 @@ rawMaterialsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async
   res.end();
 });
 
-rawMaterialsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single('file'), async (req, res) => {
+// A price in the sheet becomes the rate in use at once, without a separate approval.
+rawMaterialsRouter.post('/import', requireAll('rawMaterials.add', 'rawMaterials.edit', 'rawMaterials.approveRates'), upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   try {
     const rows = await parseWorkbookSheet(req.file.buffer, 'RawMaterials');
@@ -85,10 +107,19 @@ rawMaterialsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.si
       if (!code) continue;
       const existing = await prisma.rawMaterial.findUnique({ where: { code } });
       const material = existing
-        ? await prisma.rawMaterial.update({ where: { code }, data: { description: row.description || existing.description } })
+        ? await prisma.rawMaterial.update({ where: { code }, data: { description: row.description || existing.description, active: true } })
         : await prisma.rawMaterial.create({ data: { code, description: row.description || undefined } });
       if (existing) updated++;
       else created++;
+      await recordAuditLog({
+        entityType: 'RawMaterial',
+        entityId: material.id,
+        entityLabel: code,
+        action: existing ? 'UPDATE' : 'CREATE',
+        before: existing,
+        after: { code, description: material.description, active: true },
+        changedById: req.user!.userId,
+      });
 
       const price = prices.get(row) ?? 0;
       if (price > 0) {
@@ -119,9 +150,9 @@ rawMaterialsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.si
   }
 });
 
-// --- Rates: Purchase submits, Supervisor approves/rejects ---
+// --- Rates: whoever may enter them submits, whoever may approve them approves or rejects ---
 
-rawMaterialsRouter.get('/rates/pending', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
+rawMaterialsRouter.get('/rates/pending', requireRight('rawMaterials.approveRates'), async (_req, res) => {
   const rates = await prisma.rawMaterialRate.findMany({
     where: { status: 'PENDING' },
     orderBy: { createdAt: 'asc' },
@@ -130,7 +161,7 @@ rawMaterialsRouter.get('/rates/pending', requireRole('SUPERVISOR', 'ADMIN'), asy
   res.json(rates);
 });
 
-rawMaterialsRouter.get('/:id/rates', async (req, res) => {
+rawMaterialsRouter.get('/:id/rates', readers, async (req, res) => {
   const rates = await prisma.rawMaterialRate.findMany({
     where: { rawMaterialId: Number(req.params.id) },
     orderBy: { createdAt: 'desc' },
@@ -145,7 +176,7 @@ const newRateSchema = z.object({
   validTo: z.string().min(1).optional().nullable(),
 });
 
-rawMaterialsRouter.post('/:id/rates', requireRole('PURCHASE', 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+rawMaterialsRouter.post('/:id/rates', requireRight('rawMaterials.enterRates'), async (req, res) => {
   const parsed = newRateSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -168,16 +199,17 @@ rawMaterialsRouter.post('/:id/rates', requireRole('PURCHASE', 'SUPERVISOR', 'ADM
     },
   });
 
-  await notifyRole(
-    'SUPERVISOR',
+  await notifyWhoever(
+    (u) => can(u, 'rawMaterials.approveRates'),
     'Rate approval needed',
     `New rate ₹${parsed.data.pricePerKg}/kg submitted for "${material.code}" - awaiting your approval.`,
+    { orAdmin: true },
   );
 
   res.status(201).json(rate);
 });
 
-rawMaterialsRouter.post('/rates/:rateId/approve', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+rawMaterialsRouter.post('/rates/:rateId/approve', requireRight('rawMaterials.approveRates'), async (req, res) => {
   const rateId = Number(req.params.rateId);
   const toApprove = await prisma.rawMaterialRate.findUnique({ where: { id: rateId } });
   if (!toApprove) return res.status(404).json({ error: 'Rate not found' });
@@ -204,7 +236,7 @@ rawMaterialsRouter.post('/rates/:rateId/approve', requireRole('SUPERVISOR', 'ADM
   res.json(rate);
 });
 
-rawMaterialsRouter.post('/rates/:rateId/reject', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+rawMaterialsRouter.post('/rates/:rateId/reject', requireRight('rawMaterials.approveRates'), async (req, res) => {
   const rateId = Number(req.params.rateId);
   const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
   const toReject = await prisma.rawMaterialRate.findUnique({ where: { id: rateId } });

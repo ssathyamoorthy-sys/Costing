@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, ApiError, getToken, SESSION_ENDED, setToken } from './api';
-import type { User } from './types';
+import { api, ApiError, getToken, REFUSED, SESSION_ENDED, setToken } from './api';
+import type { Right, User } from './types';
 
 interface AuthState {
   user: User | null;
@@ -13,6 +13,8 @@ interface AuthState {
   signedOut: 'ended' | 'self' | null;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
+  /** Asks the server again who this is and what they may do, so a change of rights shows without signing in again. */
+  refresh: () => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -50,6 +52,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(SESSION_ENDED, onEnded);
   }, []);
 
+  const refresh = useCallback(() => {
+    if (!getToken()) return;
+    api
+      .get<User>('/auth/me')
+      // The same object while nothing changed, so an open page isn't redrawn.
+      .then((now) => setUser((was) => (was && JSON.stringify(was) !== JSON.stringify({ ...was, ...now }) ? now : was)))
+      .catch(() => {}); // still signed in as they were; a session that ended is handled above
+  }, []);
+  useEffect(() => {
+    window.addEventListener(REFUSED, refresh);
+    return () => window.removeEventListener(REFUSED, refresh);
+  }, [refresh]);
+
   async function login(username: string, password: string) {
     const res = await api.post<{ token: string; user: User }>('/auth/login', { username, password });
     setToken(res.token);
@@ -62,11 +77,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }
 
-  return <AuthContext.Provider value={{ user, loading, offline, retry, signedOut, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, loading, offline, retry, signedOut, login, logout, refresh }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
+}
+
+/** What the signed-in person may do: `const can = useCan(); can('products.edit')`. */
+export function useCan() {
+  const rights = useAuth().user?.rights;
+  return useCallback((right: Right) => !!rights && rights[right] !== 'no', [rights]);
 }

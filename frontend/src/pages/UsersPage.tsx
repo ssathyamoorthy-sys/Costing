@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../AuthContext';
 import { ROLE_LABELS, type Role } from '../types';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
+import { RightsGrid } from '../components/RightsGrid';
 import { SortableTh } from '../components/SortableTh';
 import { useSortableTable } from '../hooks/useSortableTable';
 import { useAction } from '../hooks/useAction';
@@ -26,10 +28,78 @@ const MAX_TEAM_SIZE = 3;
 
 const ROLES: Role[] = ['MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'PURCHASE', 'SUPERVISOR', 'FINANCE_MANAGER', 'ADMIN'];
 
+/** Who can sign in, and what each may do. Only an Admin gets here (see Layout). */
 export function UsersPage() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const tab = params.get('tab') === 'rights' ? 'rights' : 'users';
+  const [unsaved, setUnsaved] = useState(false);
+  // Where to go once the unsaved changes to the rights may be dropped.
+  const [leavingFor, setLeavingFor] = useState<string | null>(null);
+
+  // Ticks that aren't saved are lost with the page, so every way out of it asks first.
+  useEffect(() => {
+    if (!unsaved) return;
+    const onClose = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    const onLink = (e: MouseEvent) => {
+      const link = e.target instanceof Element ? e.target.closest('a[href]') : null;
+      if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setLeavingFor(link.getAttribute('href'));
+    };
+    window.addEventListener('beforeunload', onClose);
+    document.addEventListener('click', onLink, true);
+    return () => {
+      window.removeEventListener('beforeunload', onClose);
+      document.removeEventListener('click', onLink, true);
+    };
+  }, [unsaved]);
+
+  return (
+    <div>
+      <div className="toolbar">
+        <h2>Users and rights</h2>
+        <div className="segmented">
+          <button type="button" aria-pressed={tab === 'users'} onClick={() => (unsaved ? setLeavingFor('/users') : navigate('/users'))}>
+            Users
+          </button>
+          <button type="button" aria-pressed={tab === 'rights'} onClick={() => navigate('/users?tab=rights')}>
+            Rights
+          </button>
+        </div>
+      </div>
+      {tab === 'rights' ? <RightsGrid onUnsaved={setUnsaved} /> : <Users />}
+      {leavingFor && (
+        <Modal title="Leave without saving?" onClose={() => setLeavingFor(null)}>
+          <p style={{ marginTop: 0 }}>The changes you made to the rights are not saved.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setLeavingFor(null)}>
+              Keep editing
+            </button>
+            <button
+              className="btn danger"
+              onClick={() => {
+                setLeavingFor(null);
+                setUnsaved(false);
+                navigate(leavingFor);
+              }}
+            >
+              Discard changes
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function Users() {
   const { user: me } = useAuth();
   const [users, setUsers] = useState<ManagedUser[]>([]);
-  const isAdmin = me?.role === 'ADMIN';
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -47,10 +117,9 @@ export function UsersPage() {
   const saving = useAction();
 
   function load() {
-    if (!isAdmin) return;
     api.get<ManagedUser[]>('/users').then(setUsers).catch((e) => setError(errorMessage(e)));
   }
-  useEffect(load, [isAdmin]);
+  useEffect(load, []);
 
   const { sorted, sortKey, sortDir, toggleSort } = useSortableTable(users, {
     username: (u) => u.username,
@@ -59,10 +128,6 @@ export function UsersPage() {
     role: (u) => ROLE_LABELS[u.role],
     active: (u) => (u.active ? 1 : 0),
   });
-
-  if (!isAdmin) {
-    return <Alert type="error">Only an Admin can manage users.</Alert>;
-  }
 
   function begin() {
     setError(null);
@@ -95,8 +160,8 @@ export function UsersPage() {
   async function updateRole(u: ManagedUser, role: Role) {
     begin();
     try {
-      await api.put(`/users/${u.id}`, { role });
-      setSuccess(`${u.name} is now ${ROLE_LABELS[role]}.`);
+      const { ownRightsRemoved } = await api.put<{ ownRightsRemoved: boolean }>(`/users/${u.id}`, { role });
+      setSuccess(`${u.name} is now ${ROLE_LABELS[role]}, with the rights of that role.${ownRightsRemoved ? ' The rights set for them alone were removed.' : ''}`);
       load();
     } catch (e) {
       setError(errorMessage(e));
@@ -140,10 +205,13 @@ export function UsersPage() {
   }
 
   return (
-    <div>
-      <div className="toolbar">
-        <h2>Users and rights</h2>
-        <button className="btn primary" onClick={() => {
+    <>
+      <div className="filters">
+        <span className="muted">Who can sign in, and in which role. What a role may do is under Rights.</span>
+        <span className="gap" />
+        <button
+          className="btn primary"
+          onClick={() => {
             begin();
             setNewForm(true);
           }}
@@ -151,7 +219,6 @@ export function UsersPage() {
           + Add user
         </button>
       </div>
-      <p className="muted">Who can sign in, and what each person may do.</p>
       {error && <Alert type="error">{error}</Alert>}
       {success && <Alert type="success">{success}</Alert>}
 
@@ -317,6 +384,6 @@ export function UsersPage() {
           </div>
         </Modal>
       )}
-    </div>
+    </>
   );
 }

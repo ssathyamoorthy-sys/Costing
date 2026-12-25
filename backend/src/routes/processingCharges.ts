@@ -2,19 +2,20 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { addRemoval } from '../lib/masterRemoval';
 import { recordAuditLog } from '../lib/auditLog';
 
 export const processingChargesRouter = Router();
 processingChargesRouter.use(requireAuth);
 
-processingChargesRouter.get('/', async (_req, res) => {
+processingChargesRouter.get('/', requireAny('processingCharges.view', 'quotes.view'), async (_req, res) => {
   res.json(await prisma.processingCharge.findMany({ orderBy: { color: 'asc' } }));
 });
 
 const schema = z.object({ color: z.string().min(1), ratePerKg: z.number().nonnegative() });
 
-processingChargesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+processingChargesRouter.post('/', requireRight('processingCharges.add'), async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const charge = await prisma.processingCharge.create({ data: parsed.data });
@@ -30,7 +31,7 @@ processingChargesRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req
   res.status(201).json(charge);
 });
 
-processingChargesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+processingChargesRouter.put('/:id', requireRight('processingCharges.edit'), async (req, res) => {
   const parsed = schema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -49,4 +50,15 @@ processingChargesRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (r
     changedById: req.user!.userId,
   });
   res.json(charge);
+});
+
+// A set names its colour, and is priced with the charge of that name.
+addRemoval(processingChargesRouter, {
+  right: 'processingCharges.delete',
+  entityType: 'ProcessingCharge',
+  label: (c: { color: string }) => c.color,
+  find: (id) => prisma.processingCharge.findUnique({ where: { id } }),
+  inUse: async (_id, { color }: { color: string }) => !!((await prisma.quoteLine.findFirst({ where: { color }, select: { id: true } })) ?? (await prisma.quoteTemplate.findFirst({ where: { color }, select: { id: true } }))),
+  remove: (id) => prisma.processingCharge.delete({ where: { id } }),
+  setActive: (id, active) => prisma.processingCharge.update({ where: { id }, data: { active } }),
 });

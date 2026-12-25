@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../api';
-import { isMerchandisingRole, type Customer, type ExtractionResult, type Quote } from '../types';
-import { useAuth } from '../AuthContext';
+import type { Customer, ExtractionResult, Quote } from '../types';
+import { useAuth, useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { AiExtractModal } from '../components/AiExtractModal';
@@ -12,6 +12,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { date, dateTime, money } from '../lib/format';
 import { QUOTE_STATUSES, quoteValue, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
 import { useRecentItems } from '../hooks/useRecentItems';
+import { offered } from '../lib/offered';
 import { useSortableTable, type SortDir } from '../hooks/useSortableTable';
 import { Field } from '../components/Field';
 import { AssigneeField } from '../components/AssignQuote';
@@ -34,6 +35,7 @@ function pageWindow(current: number, total: number): (number | 'ellipsis')[] {
 
 export function QuotesListPage() {
   const { user } = useAuth();
+  const can = useCan();
   const navigate = useNavigate();
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -122,14 +124,13 @@ export function QuotesListPage() {
     }
   }
 
-  const canAssign = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
-  const canCreate = isMerchandisingRole(user?.role) || canAssign;
+  const canAssign = can('quotes.assign');
+  const canCreate = can('quotes.add');
 
-  // Everyone but a plain Merchandiser (who only ever sees their own) can see several people's
-  // quotes - a Senior Merchandiser their team's, Supervisor/Admin/Finance everyone's - so offer a
-  // "whose" filter built from the quotes actually loaded.
+  // Whoever sees more than their own quotes - their team's, or everyone's - is offered a "whose"
+  // filter built from the quotes actually loaded.
   const owners = Array.from(new Map(quotes.map((q) => [q.owner.id, q.owner.name])).entries()).sort((a, b) => a[1].localeCompare(b[1]));
-  const showOwnerFilter = user?.role !== 'MERCHANDISER' && owners.length > 1;
+  const showOwnerFilter = user?.rights['quotes.view'] !== 'own' && owners.length > 1;
   // Quotes sent back to this user for correction - surfaced as a banner so they aren't missed.
   const myReturnedCount = quotes.filter((q) => q.status === 'RETURNED' && q.owner.id === user?.id).length;
 
@@ -211,7 +212,7 @@ export function QuotesListPage() {
         </select>
         {showOwnerFilter && (
           <select value={filterOwner} onChange={(e) => setParam({ by: e.target.value })} aria-label="Assigned to">
-            <option value="">{user?.role === 'SENIOR_MERCHANDISER' ? 'Me and my team' : 'Everyone'}</option>
+            <option value="">{user?.rights['quotes.view'] === 'team' ? 'Me and my team' : 'Everyone'}</option>
             {owners.map(([id, name]) => (
               <option key={id} value={String(id)}>
                 {name}
@@ -317,7 +318,7 @@ export function QuotesListPage() {
               <SearchableSelect
                 value={customerId}
                 onChange={(v) => setCustomerId(v === '' ? '' : Number(v))}
-                options={customers.map((c) => ({ value: c.id, label: c.name }))}
+                options={offered(customers, customerId).map((c) => ({ value: c.id, label: c.name }))}
                 recentValues={recentCustomers}
               />
             </Field>

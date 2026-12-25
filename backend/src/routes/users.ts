@@ -2,13 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAdmin, requireAuth } from '../middleware/auth';
 import { hashPassword } from '../lib/auth';
 import { MAX_TEAM_SIZE } from '../lib/team';
 
 export const usersRouter = Router();
 usersRouter.use(requireAuth);
-usersRouter.use(requireRole('ADMIN'));
+usersRouter.use(requireAdmin);
 
 const ROLES = ['PURCHASE', 'SUPERVISOR', 'MERCHANDISER', 'SENIOR_MERCHANDISER', 'DESIGNER', 'ADMIN', 'FINANCE_MANAGER'] as const;
 
@@ -120,7 +120,9 @@ usersRouter.put('/:id', async (req, res) => {
       managerId,
     },
   });
-  res.json(sanitize(user));
+  // Rights set for them as a person were exceptions to their old role, so they don't move to the new one.
+  const { count } = role === existing.role ? { count: 0 } : await prisma.userRight.deleteMany({ where: { userId } });
+  res.json({ ...sanitize(user), ownRightsRemoved: count > 0 });
 });
 
 const resetPasswordSchema = z.object({ newPassword: z.string().min(8, 'Password must be at least 8 characters') });

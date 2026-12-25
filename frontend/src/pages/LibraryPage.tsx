@@ -1,25 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { count } from '../lib/format';
 import { Alert } from '../components/Alert';
 import { DesignDetailModal, Swatches } from '../components/DesignDetailModal';
 import { DesignImage } from '../components/DesignImage';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { DEFAULT_CATALOGUE_FIELDS, canEditLibrary, canManageLibrary, canUseCatalogues, distinctGsm, sizeLabel2, type Catalogue, type Customer, type Design } from '../types';
+import { DEFAULT_CATALOGUE_FIELDS, distinctGsm, sizeLabel2, type Catalogue, type Customer, type Design } from '../types';
 import { Field } from '../components/Field';
+import { offered } from '../lib/offered';
 
 const PAGE_SIZE = 24;
 
 export function LibraryPage() {
-  const { user } = useAuth();
+  const can = useCan();
   const navigate = useNavigate();
-  const editor = canEditLibrary(user?.role);
-  const catalogueUser = canUseCatalogues(user?.role);
-  // Only a Supervisor or Admin may change or delete a saved design (a Designer adds new ones).
-  const canManage = canManageLibrary(user?.role);
+  const canAdd = can('library.add');
+  const canEdit = can('library.edit');
+  const canDelete = can('library.delete');
+  // Whoever works on the library sees drafts too; others only what is published.
+  const editor = canAdd || canEdit;
+  const canCatalogue = can('catalogues.add') || can('catalogues.edit');
+  const canQuote = can('quotes.add');
+  const canSelect = canCatalogue || canQuote || canDelete;
   const [designs, setDesigns] = useState<Design[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; link?: { to: string; label: string } } | null>(null);
@@ -110,9 +115,11 @@ export function LibraryPage() {
             <Link to="/library/import" className="btn">
               Import / Export Excel
             </Link>
-            <Link to="/library/new" className="btn primary">
-              + Add design
-            </Link>
+            {canAdd && (
+              <Link to="/library/new" className="btn primary">
+                + Add design
+              </Link>
+            )}
           </div>
         )}
       </div>
@@ -170,7 +177,7 @@ export function LibraryPage() {
         )}
       </div>
 
-      {catalogueUser && selected.length > 0 && (
+      {canSelect && selected.length > 0 && (
         <div className="selection-bar">
           <div>
             <strong>
@@ -182,15 +189,17 @@ export function LibraryPage() {
             </span>
           </div>
           <div className="tag-row">
-            <button className="btn small" onClick={() => setAddTo(selected)}>
-              Add to catalogue...
-            </button>
-            {selected.length === 1 && (
+            {canCatalogue && (
+              <button className="btn small" onClick={() => setAddTo(selected)}>
+                Add to catalogue...
+              </button>
+            )}
+            {canQuote && selected.length === 1 && (
               <button className="btn small primary" onClick={() => setQuoteFor(selectedDesigns[0])} title="Start a quote for this design">
                 Quote this design...
               </button>
             )}
-            {canManage && (
+            {canDelete && (
               <button className="btn small danger-ghost" onClick={() => setToDelete(selectedDesigns)} title="Permanently delete the selected designs">
                 Delete...
               </button>
@@ -214,7 +223,7 @@ export function LibraryPage() {
         <div className="design-grid">
           {paged.map((d) => (
             <div key={d.id} className={`design-card ${selected.includes(d.id) ? 'selected' : ''}`} onClick={() => setDetail(d)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetail(d)} aria-label={`${d.code} ${d.name}`}>
-              {catalogueUser && (
+              {canSelect && (
                 <button className="pick" aria-label={`Select ${d.code}`} aria-pressed={selected.includes(d.id)} onClick={(e) => { e.stopPropagation(); toggle(d.id); }}>
                   {selected.includes(d.id) ? '✓' : ''}
                 </button>
@@ -259,7 +268,7 @@ export function LibraryPage() {
           onClose={() => setDetail(null)}
           actions={
             <>
-              {canManage ? (
+              {canEdit ? (
                 <Link className="btn" to={`/library/${detail.id}`}>
                   Edit
                 </Link>
@@ -270,20 +279,20 @@ export function LibraryPage() {
                   </Link>
                 )
               )}
-              {canManage && (
+              {canDelete && (
                 <button className="btn danger-ghost" onClick={() => { setToDelete([detail]); setDetail(null); }}>
                   Delete
                 </button>
               )}
-              {catalogueUser && detail.status === 'PUBLISHED' && (
-                <>
-                  <button className="btn" onClick={() => { setAddTo([detail.id]); setDetail(null); }}>
-                    Add to catalogue...
-                  </button>
-                  <button className="btn primary" onClick={() => { setQuoteFor(detail); setDetail(null); }}>
-                    Quote this design...
-                  </button>
-                </>
+              {canCatalogue && detail.status === 'PUBLISHED' && (
+                <button className="btn" onClick={() => { setAddTo([detail.id]); setDetail(null); }}>
+                  Add to catalogue...
+                </button>
+              )}
+              {canQuote && detail.status === 'PUBLISHED' && (
+                <button className="btn primary" onClick={() => { setQuoteFor(detail); setDetail(null); }}>
+                  Quote this design...
+                </button>
               )}
             </>
           }
@@ -323,7 +332,9 @@ export function LibraryPage() {
 }
 
 function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number[]; onClose: () => void; onDone: (text: string, link: { to: string; label: string }) => void }) {
-  const { user } = useAuth();
+  const can = useCan();
+  const canStart = can('catalogues.add');
+  const canChange = can('catalogues.edit');
   const [catalogues, setCatalogues] = useState<Catalogue[] | null>(null);
   const [target, setTarget] = useState<number | 'new' | ''>('');
   const [name, setName] = useState('');
@@ -332,13 +343,12 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
 
   useEffect(() => {
     api.get<Catalogue[]>('/catalogues').then((list) => {
-      // Only a Supervisor/Admin can change a saved catalogue, so only they can add to an existing one;
-      // anyone else starts a new catalogue.
-      const mine = canManageLibrary(user?.role) ? list : [];
-      setCatalogues(mine);
-      setTarget(mine.length ? mine[0].id : 'new');
+      // Adding to an existing catalogue changes it; without that right this starts a new one.
+      const open = canChange ? list : [];
+      setCatalogues(open);
+      setTarget(open.length ? open[0].id : canStart ? 'new' : '');
     }).catch((e) => setError(errorMessage(e)));
-  }, [user]);
+  }, [canChange, canStart]);
 
   async function save() {
     setBusy(true);
@@ -372,7 +382,11 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
             <label>Catalogue</label>
             {catalogues.length === 0 ? (
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                This starts a new catalogue. Once a catalogue is saved only a Supervisor or Admin can change it, so choose the designs before you save.
+                {!canStart
+                  ? 'There is no catalogue to add to yet.'
+                  : canChange
+                    ? 'This starts the first catalogue.'
+                    : "This starts a new catalogue. Your rights don't include changing a saved one, so choose the designs before you save."}
               </p>
             ) : (
               <select value={target} onChange={(e) => setTarget(e.target.value === 'new' ? 'new' : Number(e.target.value))}>
@@ -381,7 +395,7 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
                     {c.name} ({c.designIds.length})
                   </option>
                 ))}
-                <option value="new">+ New catalogue...</option>
+                {canStart && <option value="new">+ New catalogue...</option>}
               </select>
             )}
           </Field>
@@ -398,7 +412,7 @@ function AddToCatalogueModal({ designIds, onClose, onDone }: { designIds: number
         <button className="btn" onClick={onClose}>
           Cancel
         </button>
-        <button className="btn primary" disabled={busy || catalogues === null} onClick={save}>
+        <button className="btn primary" disabled={busy || catalogues === null || target === ''} onClick={save}>
           {busy ? 'Saving...' : target === 'new' ? `Create catalogue with ${designIds.length} design${designIds.length === 1 ? '' : 's'}` : `Add ${designIds.length} design${designIds.length === 1 ? '' : 's'}`}
         </button>
       </div>
@@ -439,7 +453,7 @@ function QuoteDesignModal({ design, onClose, onCreated }: { design: Design; onCl
       <div className="form-grid" style={{ gridTemplateColumns: '1fr' }}>
         <Field>
           <label>Customer</label>
-          <SearchableSelect value={customerId} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={customers.map((c) => ({ value: c.id, label: c.name }))} placeholder="Pick a customer..." />
+          <SearchableSelect value={customerId} onChange={(v) => setCustomerId(v === '' ? '' : Number(v))} options={offered(customers, customerId).map((c) => ({ value: c.id, label: c.name }))} placeholder="Pick a customer..." />
         </Field>
         {design.sizes.length > 1 && (
           <Field>

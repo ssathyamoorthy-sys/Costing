@@ -98,16 +98,28 @@ you're done. No separate frontend server needed.
   GSM). Photos are shrunk in the browser and stored **inside the database**, so
   the DB file (and each nightly backup of it) grows with the library - see
   `backend/scripts/backup-db.js` to adjust how many backups are kept. The
-  Designer account is not seeded: create it under User Rights. Towels are sized
+  Designer account is not seeded: create it under Users and rights. Towels are sized
   by width x length; a bathrobe (item type Bathrobe, or - with no item type
   linked - a "robe" category) is sized by **size name and GSM** only, as length
   and width don't apply to a garment (Excel: `S@400, M@400, XL@420`).
-  **Who can change what:** only a Supervisor or Admin can change, publish or
+  **Who can change what** (as the rights stand at first): only a Supervisor or Admin can change, publish or
   delete a saved design (one at a time, or tick several for a bulk delete),
   remove or reorder its photos, and change or delete a saved catalogue. The
   Designer adds new designs (always Drafts - an Excel import can add designs but
   skips codes already in the library) and adds photos to a Draft; a merchandiser
   builds catalogues but, once saved, cannot change or delete them.
+- **User rights** (Users and rights, tab "Rights", Admin only): what each role may
+  view, add, edit and delete in every module, plus "special rights" such as seeing
+  costs, approving, locking and assigning. A person can be given rights that differ
+  from their role; changing somebody's role removes those. A change applies at once
+  (an open page follows within half a minute) and is written to the change log.
+  The rights the app starts with are in `backend/src/lib/rights.ts` (`BUILT_IN`);
+  only what differs from them is stored. Managing users and rights itself can't be
+  given away, and an Admin always has every right.
+- **Deleting from a master**: a raw material, product, customer, item type,
+  processing charge, accessory type or HSN code that was never used is removed; one
+  that is in use is hidden ("Show hidden" brings it back), so that old quotes stay
+  as they are.
 - **Assigning a quote**: a Supervisor or Admin can hand any quote to an active
   Merchandiser or Senior Merchandiser ("Change" next to "Assigned to" on the
   quote, or "Assign to" when creating one). That person then edits, submits

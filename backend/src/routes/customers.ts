@@ -3,10 +3,11 @@ import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAll, requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { addRemoval, anyLinked } from '../lib/masterRemoval';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { recordAuditLog } from '../lib/auditLog';
-import { customerForRole } from '../lib/costVisibility';
+import { canSeeCosts, customerFor } from '../lib/costVisibility';
 import { asPercent, percentCell, textCell } from '../xlsx/importValues';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
@@ -17,15 +18,20 @@ export const CURRENCIES = ['INR', 'USD', 'GBP', 'EUR'] as const;
 export const customersRouter = Router();
 customersRouter.use(requireAuth);
 
-customersRouter.get('/', async (req, res) => {
+// Quotes, templates and catalogues are made for a customer, and reports are filtered by one, so whoever works on
+// those reads the list as well.
+const readers = requireAny('customers.view', 'quotes.view', 'templates.view', 'catalogues.view', 'reports.view');
+
+customersRouter.get('/', readers, async (req, res) => {
   const customers = await prisma.customer.findMany({ orderBy: { name: 'asc' } });
-  res.json(customers.map((c) => customerForRole(c, req.user!.role)));
+  res.json(customers.map((c) => customerFor(c, req.user!)));
 });
 
 // NOTE: these two fixed-path routes must stay registered before GET /:id,
 // otherwise Express matches "export.xlsx" as the :id param.
-customersRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
-  const customers = await prisma.customer.findMany({ orderBy: { name: 'asc' } });
+// The sheet carries every customer's margin, commission and interest.
+customersRouter.get('/export.xlsx', requireAll('customers.edit', 'quotes.costs'), async (_req, res) => {
+  const customers = await prisma.customer.findMany({ where: { active: true }, orderBy: { name: 'asc' } });
   const wb = buildWorkbook([
     {
       name: 'Customers',
@@ -61,7 +67,7 @@ customersRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_
   res.end();
 });
 
-customersRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single('file'), async (req, res) => {
+customersRouter.post('/import', requireAll('customers.add', 'customers.edit', 'quotes.costs'), upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   try {
     const rows = await parseWorkbookSheet(req.file.buffer, 'Customers');
@@ -106,7 +112,7 @@ customersRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.singl
     for (const { name, existing, data } of ready) {
       let id: number;
       if (existing) {
-        await prisma.customer.update({ where: { id: existing.id }, data });
+        await prisma.customer.update({ where: { id: existing.id }, data: { ...data, active: true } });
         id = existing.id;
         updated++;
       } else {
@@ -130,10 +136,10 @@ customersRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.singl
   }
 });
 
-customersRouter.get('/:id', async (req, res) => {
+customersRouter.get('/:id', readers, async (req, res) => {
   const customer = await prisma.customer.findUnique({ where: { id: Number(req.params.id) } });
   if (!customer) return res.status(404).json({ error: 'Not found' });
-  res.json(customerForRole(customer, req.user!.role));
+  res.json(customerFor(customer, req.user!));
 });
 
 const schema = z.object({
@@ -149,8 +155,13 @@ const schema = z.object({
   commissionPct: z.number().min(-1).max(1),
 });
 
-customersRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
-  const parsed = schema.safeParse(req.body);
+// The terms a customer is priced at are cost data. Whoever can't see them can't set them: a new customer
+// starts without any, and an existing one keeps what it has.
+const HIDDEN_TERMS = { wcInterestPct: 0, lcInterestPct: 0, marginPct: 0, commissionPct: 0 };
+const withoutTerms = (body: Record<string, unknown>) => Object.fromEntries(Object.entries(body ?? {}).filter(([k]) => !(k in HIDDEN_TERMS)));
+
+customersRouter.post('/', requireRight('customers.add'), async (req, res) => {
+  const parsed = schema.safeParse(canSeeCosts(req.user!) ? req.body : { ...req.body, ...HIDDEN_TERMS });
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const { countries, ...rest } = parsed.data;
   const data = { ...rest, countries: countries.join(',') };
@@ -164,11 +175,11 @@ customersRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =
     after: data,
     changedById: req.user!.userId,
   });
-  res.status(201).json(customer);
+  res.status(201).json(customerFor(customer, req.user!));
 });
 
-customersRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
-  const parsed = schema.partial().safeParse(req.body);
+customersRouter.put('/:id', requireRight('customers.edit'), async (req, res) => {
+  const parsed = schema.partial().safeParse(canSeeCosts(req.user!) ? req.body : withoutTerms(req.body));
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
   const { countries, ...rest } = parsed.data;
 
@@ -187,5 +198,15 @@ customersRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res)
     after: data,
     changedById: req.user!.userId,
   });
-  res.json(customer);
+  res.json(customerFor(customer, req.user!));
+});
+
+addRemoval(customersRouter, {
+  right: 'customers.delete',
+  entityType: 'Customer',
+  label: (c: { name: string }) => c.name,
+  find: (id) => prisma.customer.findUnique({ where: { id } }),
+  inUse: async (id) => anyLinked(await prisma.customer.findUnique({ where: { id }, select: { _count: { select: { quotes: true, quoteTemplates: true, quoteTemplateGroups: true, catalogues: true } } } })),
+  remove: (id) => prisma.customer.delete({ where: { id } }),
+  setActive: (id, active) => prisma.customer.update({ where: { id }, data: { active } }),
 });

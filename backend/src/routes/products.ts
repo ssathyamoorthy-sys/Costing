@@ -3,7 +3,8 @@ import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAll, requireAny, requireAuth, requireRight } from '../middleware/auth';
+import { addRemoval, anyLinked } from '../lib/masterRemoval';
 import { validateMixing } from '../costing/engine';
 import { SOURCING_TYPES, type SourcingType } from '../costing/sourcing';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
@@ -15,7 +16,11 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 export const productsRouter = Router();
 productsRouter.use(requireAuth);
 
-productsRouter.get('/', async (_req, res) => {
+// Quotes are made from products, and a scenario rule or a report can be about one, so whoever works on those reads
+// them as well.
+const readers = requireAny('products.view', 'quotes.view', 'scenarioRules.view', 'reports.view');
+
+productsRouter.get('/', readers, async (_req, res) => {
   const products = await prisma.product.findMany({
     include: {
       yarnComponents: { include: { rawMaterial: true } },
@@ -31,7 +36,7 @@ productsRouter.get('/', async (_req, res) => {
 // computeSet warns about when a quote is built off this product).
 // NOTE: this fixed-path route (and export.xlsx below) must stay registered before GET
 // /:id, otherwise Express matches them as the :id param.
-productsRouter.get('/incomplete-count', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
+productsRouter.get('/incomplete-count', requireRight('products.edit'), async (_req, res) => {
   const products = await prisma.product.findMany({
     where: { active: true },
     include: { yarnComponents: true },
@@ -40,8 +45,9 @@ productsRouter.get('/incomplete-count', requireRole('SUPERVISOR', 'ADMIN'), asyn
   res.json({ count });
 });
 
-productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_req, res) => {
+productsRouter.get('/export.xlsx', requireRight('products.edit'), async (_req, res) => {
   const products = await prisma.product.findMany({
+    where: { active: true },
     include: { yarnComponents: { include: { rawMaterial: true } } },
     orderBy: { code: 'asc' },
   });
@@ -121,7 +127,7 @@ productsRouter.get('/export.xlsx', requireRole('SUPERVISOR', 'ADMIN'), async (_r
   res.end();
 });
 
-productsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single('file'), async (req, res) => {
+productsRouter.post('/import', requireAll('products.add', 'products.edit'), upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
   try {
     const productRows = await parseWorkbookSheet(req.file.buffer, 'Products');
@@ -213,7 +219,7 @@ productsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single
       let productId: number;
       if (existing) {
         // One step: the old recipe is never gone without the new one in its place.
-        await prisma.product.update({ where: { id: existing.id }, data: { ...data, ...(recipe ? { yarnComponents: { deleteMany: {}, ...recipe } } : {}) } });
+        await prisma.product.update({ where: { id: existing.id }, data: { ...data, active: true, ...(recipe ? { yarnComponents: { deleteMany: {}, ...recipe } } : {}) } });
         productId = existing.id;
         updated++;
       } else {
@@ -248,7 +254,7 @@ productsRouter.post('/import', requireRole('SUPERVISOR', 'ADMIN'), upload.single
   }
 });
 
-productsRouter.get('/:id', async (req, res) => {
+productsRouter.get('/:id', readers, async (req, res) => {
   const product = await prisma.product.findUnique({
     where: { id: Number(req.params.id) },
     include: {
@@ -298,7 +304,7 @@ const productSchema = z.object({
   force: z.boolean().optional(), // bypass the mixing-% == 100 warning
 });
 
-productsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+productsRouter.post('/', requireRight('products.add'), async (req, res) => {
   const parsed = productSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -330,7 +336,7 @@ productsRouter.post('/', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) =>
   res.status(201).json(product);
 });
 
-productsRouter.put('/:id', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+productsRouter.put('/:id', requireRight('products.edit'), async (req, res) => {
   const parsed = productSchema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -375,7 +381,8 @@ const accessoryDefaultSchema = z.object({
   costPerPiece: z.number().nonnegative(),
 });
 
-productsRouter.put('/:id/accessories', requireRole('SUPERVISOR', 'ADMIN'), async (req, res) => {
+// Saved right after the product itself, new or not.
+productsRouter.put('/:id/accessories', requireAny('products.add', 'products.edit'), async (req, res) => {
   const parsed = z.array(accessoryDefaultSchema).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -389,4 +396,14 @@ productsRouter.put('/:id/accessories', requireRole('SUPERVISOR', 'ADMIN'), async
     include: { accessoryType: true },
   });
   res.json(accessories);
+});
+
+addRemoval(productsRouter, {
+  right: 'products.delete',
+  entityType: 'Product',
+  label: (p: { code: string }) => p.code,
+  find: (id) => prisma.product.findUnique({ where: { id } }),
+  inUse: async (id) => anyLinked(await prisma.product.findUnique({ where: { id }, select: { _count: { select: { quoteLineSegments: true, templateSegments: true, scenarioRules: true, designs: true } } } })),
+  remove: (id) => prisma.product.delete({ where: { id } }), // its yarn recipe and accessory costs go with it
+  setActive: (id, active) => prisma.product.update({ where: { id }, data: { active } }),
 });

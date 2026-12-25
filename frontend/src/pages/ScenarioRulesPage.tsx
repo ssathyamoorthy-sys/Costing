@@ -8,7 +8,7 @@ import type {
   ScenarioRuleConditionOperator,
   ScenarioRuleScopeType,
 } from '../types';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -17,6 +17,7 @@ import { useSortableTable } from '../hooks/useSortableTable';
 import { useAction } from '../hooks/useAction';
 import { money, num, pct, toPercentInput } from '../lib/format';
 import { Field } from '../components/Field';
+import { offered } from '../lib/offered';
 
 const SCOPE_LABELS: Record<ScenarioRuleScopeType, string> = {
   ALL: 'All products',
@@ -64,8 +65,9 @@ function describeRule(r: RuleText): string {
 }
 
 export function ScenarioRulesPage() {
-  const { user } = useAuth();
-  const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const can = useCan();
+  const canEdit = can('scenarioRules.edit');
+  const canDelete = can('scenarioRules.delete');
   const [rules, setRules] = useState<ScenarioRule[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +152,7 @@ export function ScenarioRulesPage() {
     <div>
       <div className="toolbar">
         <h2>Scenario rules</h2>
-        {canEdit && (
+        {can('scenarioRules.add') && (
           <button className="btn primary" onClick={openNew}>
             + Add rule
           </button>
@@ -167,7 +169,7 @@ export function ScenarioRulesPage() {
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Rule</th>
               <SortableTh label="Status" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              {canEdit && <th />}
+              {(canEdit || canDelete) && <th />}
             </tr>
           </thead>
           <tbody>
@@ -178,15 +180,19 @@ export function ScenarioRulesPage() {
                 <td>
                   <span className={`badge ${r.active ? 'approved' : 'draft'}`}>{r.active ? 'On' : 'Off'}</span>
                 </td>
-                {canEdit && (
+                {(canEdit || canDelete) && (
                   <td className="right">
-                    <div className="tag-row" style={{ justifyContent: 'flex-end' }}>
-                      <button className="btn small" onClick={() => openEdit(r)}>
-                        Edit
-                      </button>
-                      <button className="btn small danger-ghost" onClick={() => remove(r)}>
-                        Delete
-                      </button>
+                    <div className="row-actions">
+                      {canEdit && (
+                        <button className="btn small" onClick={() => openEdit(r)}>
+                          Edit
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button className="btn small danger-ghost" onClick={() => remove(r)}>
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </td>
                 )}
@@ -194,7 +200,7 @@ export function ScenarioRulesPage() {
             ))}
             {rules.length === 0 && (
               <tr>
-                <td colSpan={canEdit ? 4 : 3} className="empty">
+                <td colSpan={4} className="empty">
                   No rules yet. Quotes use the figures in the product master as they are.
                 </td>
               </tr>
@@ -227,7 +233,7 @@ export function ScenarioRulesPage() {
                 <SearchableSelect<number>
                   value={form.scopeProductId}
                   onChange={(v) => setForm({ ...form, scopeProductId: v })}
-                  options={products.map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
+                  options={offered(products, form.scopeProductId).map((p) => ({ value: p.id, label: p.code, sublabel: p.name ?? undefined }))}
                 />
               </Field>
             )}

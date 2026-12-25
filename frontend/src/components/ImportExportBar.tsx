@@ -15,14 +15,16 @@ export function ImportExportBar({
   exportUrl,
   exportFilename,
   importUrl,
-  canEdit,
+  canExport,
+  canImport,
   onImported,
   children,
 }: {
   exportUrl: string;
   exportFilename: string;
   importUrl: string;
-  canEdit: boolean;
+  canExport: boolean;
+  canImport: boolean;
   onImported: () => void;
   // The page's own search box and filters, which sit on the same line.
   children?: ReactNode;
@@ -68,10 +70,12 @@ export function ImportExportBar({
       <div className="filters">
         {children}
         <span className="gap" />
-        <button className="btn" onClick={exportNow} disabled={exporting}>
-          {exporting ? 'Exporting...' : 'Export to Excel'}
-        </button>
-        {canEdit && (
+        {canExport && (
+          <button className="btn" onClick={exportNow} disabled={exporting}>
+            {exporting ? 'Exporting...' : 'Export to Excel'}
+          </button>
+        )}
+        {canImport && (
           <>
             <button className="btn" onClick={() => fileRef.current?.click()} disabled={busy}>
               {busy ? 'Importing...' : 'Import from Excel'}

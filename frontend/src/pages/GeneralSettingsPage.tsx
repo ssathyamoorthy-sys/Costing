@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Field } from '../components/Field';
 import { useAction } from '../hooks/useAction';
@@ -22,8 +22,7 @@ const PRINTED: Record<string, { label: string; hint: string; placeholder: string
 };
 
 export function GeneralSettingsPage() {
-  const { user } = useAuth();
-  const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const canEdit = useCan()('generalSettings.edit');
   const [items, setItems] = useState<Setting[] | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRight } from '../middleware/auth';
 import { dayRange } from '../lib/dates';
 import { itemSizeText } from '../lib/itemSize';
 import { ownedBy, ownerOf } from '../lib/quoteOwner';
@@ -8,7 +8,10 @@ import { profitPerPiece, type CostingBreakup } from '../costing/engine';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireAuth);
-reportsRouter.use(requireRole('SUPERVISOR', 'ADMIN'));
+reportsRouter.use(requireRight('reports.view'));
+
+// Reports that show costs, margins or the terms a customer is priced at.
+const costs = requireRight('quotes.costs');
 
 const LOST_STATUSES = ['LOST_PRICE', 'LOST_MOQ', 'LOST_LEAD_TIME'];
 
@@ -171,7 +174,7 @@ reportsRouter.get('/sales-by-region', async (req, res) => {
 });
 
 // --- 5. Margin & profitability ---
-reportsRouter.get('/margin-profitability', async (req, res) => {
+reportsRouter.get('/margin-profitability', costs, async (req, res) => {
   const groupBy = (req.query.groupBy as string) === 'product' ? 'product' : 'customer';
   const quotes = await prisma.quote.findMany({ where: { status: { notIn: ['DRAFT', 'RETURNED'] } }, include: quoteFull });
 
@@ -253,7 +256,7 @@ reportsRouter.get('/price-erosion', async (req, res) => {
 });
 
 // --- 7. Duty Drawback (DBK) summary ---
-reportsRouter.get('/dbk-summary', async (req, res) => {
+reportsRouter.get('/dbk-summary', costs, async (req, res) => {
   const quotes = await prisma.quote.findMany({ where: { status: { notIn: ['DRAFT', 'RETURNED'] } }, include: quoteFull });
 
   const rows = new Map<string, { hsCode: string; description: string; currency: string; itemCount: number; totalIncentiveValue: number }>();
@@ -333,7 +336,7 @@ reportsRouter.get('/approval-turnaround', async (_req, res) => {
 });
 
 // --- 10. Raw material rate history ---
-reportsRouter.get('/raw-material-history', async (req, res) => {
+reportsRouter.get('/raw-material-history', costs, async (req, res) => {
   const rawMaterialId = req.query.rawMaterialId ? Number(req.query.rawMaterialId) : undefined;
   const rates = await prisma.rawMaterialRate.findMany({
     where: rawMaterialId ? { rawMaterialId } : undefined,
@@ -453,13 +456,14 @@ reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
 });
 
 // --- 14. Master data change log ---
-const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design', 'ProformaInvoice'];
+const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'RawMaterial', 'ItemType', 'AccessoryType', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design', 'ProformaInvoice', 'Rights'];
 
-reportsRouter.get('/change-log', async (req, res) => {
+reportsRouter.get('/change-log', costs, async (req, res) => {
   const { entityType, from, to } = req.query as Record<string, string | undefined>;
   if (!entityType || !AUDIT_ENTITY_TYPES.includes(entityType)) {
     return res.status(400).json({ error: `entityType must be one of ${AUDIT_ENTITY_TYPES.join(', ')}` });
   }
+  if (entityType === 'Rights' && req.user!.role !== 'ADMIN') return res.status(403).json({ error: 'Only an Admin can see changes to rights.' });
   const logs = await prisma.auditLog.findMany({
     where: { entityType, createdAt: dayRange(from, to) },
     include: { changedBy: { select: { name: true } } },

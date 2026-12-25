@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { validationMessage } from '../lib/validationMessage';
-import { requireAuth, requireRole } from '../middleware/auth';
-import { MERCHANDISING_ROLES } from '../lib/team';
+import { requireAny, requireAuth, requireRight } from '../middleware/auth';
 
 export const quoteTemplatesRouter = Router();
 quoteTemplatesRouter.use(requireAuth);
+// Read on their own page, and on a quote to start a set from.
+quoteTemplatesRouter.use(requireAny('templates.view', 'quotes.view'));
 
 const templateFull = {
   segments: {
@@ -55,7 +56,7 @@ quoteTemplatesRouter.get('/:id', async (req, res) => {
 // POST /quotes/:id/lines/:lineId/save-as-template's overwrite option).
 const renameSchema = z.object({ name: z.string().min(1) });
 
-quoteTemplatesRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplatesRouter.put('/:id', requireRight('templates.edit'), async (req, res) => {
   const parsed = renameSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: validationMessage(parsed.error) });
 
@@ -72,7 +73,7 @@ quoteTemplatesRouter.put('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR
   res.json(template);
 });
 
-quoteTemplatesRouter.delete('/:id', requireRole(...MERCHANDISING_ROLES, 'SUPERVISOR', 'ADMIN'), async (req, res) => {
+quoteTemplatesRouter.delete('/:id', requireRight('templates.delete'), async (req, res) => {
   const id = Number(req.params.id);
   // A template that's a member of a saved whole-quote recipe would otherwise cascade-delete
   // its membership row too, silently shrinking that recipe by one set - block it instead and

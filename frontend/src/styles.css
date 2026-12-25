@@ -298,6 +298,10 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 /* An exact figure or number: digits all one width, so a column of them lines up. */
 .mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tag-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+label.tick { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
+label.tick input { margin: 0; }
+.content > div > label.tick { margin-bottom: 14px; }
 .import-export { margin-bottom: 14px; }
 .import-export .filters { margin-bottom: 0; }
 .import-export .alert { margin: 10px 0 0; }
@@ -463,6 +467,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .name-list li { padding: 5px 0; break-inside: avoid; }
 .rate-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; align-items: start; }
 .figure { font-size: 24px; font-weight: 600; color: var(--navy-ink); line-height: 1.2; font-variant-numeric: tabular-nums; }
+.current-rate { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .notices { list-style: none; padding: 0; margin: 0; }
 .notices li { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--border); color: var(--text-muted); }
 .notices li:last-child { border-bottom: 0; }
@@ -484,6 +489,31 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .report-tools .filters { margin: 0; align-items: flex-end; }
 details > summary { cursor: pointer; color: var(--blue); }
 
+/* --- User rights --- */
+.rights { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 18px; align-items: start; }
+.rights-who { padding: 10px; }
+.rights-who button { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; border: 0; background: none; text-align: left; font: inherit; font-size: 13.5px; padding: 6px 10px; border-radius: var(--radius-control); cursor: pointer; color: var(--text); }
+.rights-who button:hover { background: var(--sunken); }
+.rights-who .role { font-weight: 600; }
+.rights-who * + .role { margin-top: 6px; }
+.rights-who .person { padding-left: 24px; color: var(--text-muted); }
+.rights-who button[aria-pressed="true"] { background: var(--navy); color: #fff; }
+.rights-who .own { font-size: 12px; white-space: nowrap; }
+.rights-pick { display: none; width: 100%; margin-bottom: 14px; }
+.rights-table .tick { text-align: center; width: 92px; padding-inline: 4px; }
+.rights-table td { padding-block: 6px; }
+.rights-table .hint { margin-top: 1px; }
+.rights-table .group th { background: var(--sunken); font-weight: 600; color: var(--navy-ink); padding-block: 7px; }
+.rights-table td.tick label { display: inline-flex; justify-content: center; min-width: 44px; padding: 6px; border-radius: var(--radius-control); cursor: pointer; }
+.rights-table td.tick select { min-height: 30px; padding: 3px 6px; }
+.rights input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex-shrink: 0; }
+.rights .marked, .marked-key { background: var(--warning-bg); box-shadow: inset 0 0 0 1px #e2b458; border-radius: var(--radius-control); }
+.marked-key { padding: 0 6px; color: var(--text); }
+.special-rights { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 4px 20px; }
+.special-rights label { display: flex; gap: 10px; align-items: flex-start; padding: 7px 8px; cursor: pointer; }
+.special-rights small { display: block; color: var(--text-muted); font-size: 12.5px; }
+.save-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; background: #fff; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 12px 18px; box-shadow: 0 10px 28px rgba(19, 27, 72, 0.16); }
+
 /* --- Phone/tablet layout --- */
 .hamburger-btn { display: none; }
 .sidebar-backdrop { display: none; }
@@ -493,6 +523,9 @@ details > summary { cursor: pointer; color: var(--blue); }
   .report-nav { display: none; }
   .report-pick { display: block; }
   .dash-grid { grid-template-columns: minmax(0, 1fr); }
+  .rights { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .rights-who { display: none; }
+  .rights-pick { display: block; }
 }
 
 @media (max-width: 860px) {
@@ -500,6 +533,13 @@ details > summary { cursor: pointer; color: var(--blue); }
      within their own row instead of forcing the whole page to scroll sideways or wrapping
      every cell into an unreadable stack. */
   .panel > table, table.standalone { display: block; overflow-x: auto; white-space: nowrap; }
+
+  /* The rights grid does fit: five narrow columns, and a tick needs to be seen beside its module. */
+  .panel > table.rights-table { display: table; white-space: normal; }
+  .rights-table .tick { width: auto; padding-inline: 1px; }
+  .rights-table td.tick label { min-width: 34px; padding: 8px 4px; }
+  .rights-table td.tick select { max-width: 74px; padding-inline: 2px; font-size: 13px; }
+  .special-rights { grid-template-columns: minmax(0, 1fr); }
 
   .topbar { display: flex; align-items: center; gap: 12px; background: var(--panel); border-bottom: 1px solid var(--border); padding: 8px 14px; position: sticky; top: 0; z-index: 40; }
   .topbar .app-name { font-size: 15px; font-weight: 600; color: var(--navy-ink); white-space: nowrap; }

@@ -53,12 +53,37 @@ model User {
   catalogues     Catalogue[]
   proformasCreated ProformaInvoice[] @relation("ProformasCreated")
   proformasUpdated ProformaInvoice[] @relation("ProformasUpdated")
+
+  rights UserRight[]
+}
+
+// What an Admin has changed from the built-in rights of a role, and for one person from the rights of
+// their role. Only the differences are kept - see lib/rights.ts, which also lists the names and values.
+model RoleRight {
+  id    Int    @id @default(autoincrement())
+  role  String
+  name  String
+  value String
+
+  @@unique([role, name])
+}
+
+model UserRight {
+  id     Int    @id @default(autoincrement())
+  userId Int
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name   String
+  value  String
+
+  @@unique([userId, name])
 }
 
 model RawMaterial {
   id          Int    @id @default(autoincrement())
   code        String @unique
   description String?
+  // False = deleted while something still used it: kept for that, but no longer offered (lib/masterRemoval.ts).
+  active Boolean @default(true)
 
   rates      RawMaterialRate[]
   components ProductYarnComponent[]
@@ -98,6 +123,8 @@ model ItemType {
   // labor cost rather than one that scales with fabric weight. 0 = not used (falls back to
   // stitchingCostPerKg).
   stitchingCostPerPiece Float @default(0)
+  // False = deleted while something still used it: kept for that, but no longer offered (lib/masterRemoval.ts).
+  active Boolean @default(true)
 
   quoteLineItems QuoteLineSegmentItem[]
   templateItems  QuoteTemplateSegmentItem[]
@@ -198,11 +225,15 @@ model ProcessingCharge {
   id        Int    @id @default(autoincrement())
   color     String @unique
   ratePerKg Float
+  // False = deleted while something still used it: kept for that, but no longer offered (lib/masterRemoval.ts).
+  active Boolean @default(true)
 }
 
 model AccessoryType {
   id   Int    @id @default(autoincrement())
   name String @unique
+  // False = deleted while something still used it: kept for that, but no longer offered (lib/masterRemoval.ts).
+  active Boolean @default(true)
 
   productDefaults    ProductAccessory[]
   quoteLineItemOverrides QuoteLineSegmentItemAccessory[]

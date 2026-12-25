@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../api';
 import type { Currency, Customer, Region } from '../types';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
 import { ImportExportBar } from '../components/ImportExportBar';
@@ -13,6 +13,7 @@ import { pct, toPercentInput } from '../lib/format';
 import { COUNTRIES } from '../countries';
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
+import { useRemoval } from '../components/useRemoval';
 
 const REGIONS: Region[] = ['Asia', 'Europe', 'UK', 'US', 'Oceania', 'Far East', 'Domestic (India)'];
 const CURRENCIES: Currency[] = ['INR', 'USD', 'GBP', 'EUR'];
@@ -31,8 +32,10 @@ const empty = {
 };
 
 export function CustomersPage() {
-  const { user } = useAuth();
-  const canEdit = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
+  const can = useCan();
+  const canEdit = can('customers.edit');
+  // What the customer pays on top of cost: the server keeps these from whoever may not see costs.
+  const seesTerms = can('quotes.costs');
   const [items, setItems] = useState<Customer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Customer | null>(null);
@@ -45,8 +48,10 @@ export function CustomersPage() {
     api.get<Customer[]>('/customers').then(setItems).catch((e) => setError(errorMessage(e)));
   }
   useEffect(load, []);
+  const removal = useRemoval({ path: '/customers', right: 'customers.delete', rows: items, nameOf: (c) => c.name, reload: load });
+  const hasActions = canEdit || removal.mayDelete;
 
-  const filtered = items.filter((c) => {
+  const filtered = removal.shown.filter((c) => {
     if (!filterText.trim()) return true;
     const needle = filterText.trim().toLowerCase();
     return c.name.toLowerCase().includes(needle) || (c.countries ?? '').toLowerCase().includes(needle);
@@ -61,12 +66,14 @@ export function CustomersPage() {
 
   function openNew() {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(null);
     setForm(empty);
     setShowForm(true);
   }
   function openEdit(c: Customer) {
     saving.setError(null);
+    removal.clearNotice();
     setEditing(c);
     setForm({
       name: c.name,
@@ -91,10 +98,12 @@ export function CustomersPage() {
       currency: form.currency,
       paymentTerms: form.paymentTerms,
       freightTerms: form.freightTerms,
-      wcInterestPct: form.wcInterestPct / 100,
-      lcInterestPct: form.lcInterestPct / 100,
-      marginPct: form.marginPct / 100,
-      commissionPct: form.commissionPct / 100,
+      ...(seesTerms && {
+        wcInterestPct: form.wcInterestPct / 100,
+        lcInterestPct: form.lcInterestPct / 100,
+        marginPct: form.marginPct / 100,
+        commissionPct: form.commissionPct / 100,
+      }),
     };
     saving.run(async () => {
       if (editing) await api.put(`/customers/${editing.id}`, payload);
@@ -108,21 +117,24 @@ export function CustomersPage() {
     <div>
       <div className="toolbar">
         <h2>Customers</h2>
-        {canEdit && (
+        {can('customers.add') && (
           <button className="btn primary" onClick={openNew}>
             + Add customer
           </button>
         )}
       </div>
       {error && <Alert type="error">{error}</Alert>}
+      {removal.notice}
       <ImportExportBar
         exportUrl="/customers/export.xlsx"
         exportFilename="customers.xlsx"
         importUrl="/customers/import"
-        canEdit={canEdit}
+        canExport={canEdit && seesTerms}
+        canImport={canEdit && seesTerms && can('customers.add')}
         onImported={load}
       >
         <input type="search" placeholder="Name or country" aria-label="Search customers" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
+        {removal.toggle}
       </ImportExportBar>
       <div className="panel">
         <table>
@@ -134,33 +146,46 @@ export function CustomersPage() {
               <SortableTh label="Currency" sortKey="currency" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Payment terms</th>
               <th>Freight terms</th>
-              <th className="right">Working capital interest</th>
-              <th className="right">LC interest</th>
-              <SortableTh label="Margin" sortKey="marginPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              <SortableTh label="Commission" sortKey="commissionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
-              {canEdit && <th />}
+              {seesTerms && (
+                <>
+                  <th className="right">Working capital interest</th>
+                  <th className="right">LC interest</th>
+                  <SortableTh label="Margin" sortKey="marginPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+                  <SortableTh label="Commission" sortKey="commissionPct" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="right" />
+                </>
+              )}
+              {hasActions && <th />}
             </tr>
           </thead>
           <tbody>
             {sorted.map((c) => (
               <tr key={c.id}>
                 <td>
-                  <strong>{c.name}</strong>
+                  <strong>{c.name}</strong> {removal.badge(c)}
                 </td>
                 <td className="muted">{c.region}</td>
                 <td className="muted">{c.countries?.split(',').join(', ')}</td>
                 <td className="muted">{c.region === 'Domestic (India)' ? 'INR' : c.currency}</td>
                 <td className="muted">{c.paymentTerms}</td>
                 <td className="muted">{c.freightTerms}</td>
-                <td className="right mono">{pct(c.wcInterestPct)}</td>
-                <td className="right mono">{pct(c.lcInterestPct)}</td>
-                <td className="right mono">{pct(c.marginPct)}</td>
-                <td className="right mono">{pct(c.commissionPct)}</td>
-                {canEdit && (
+                {seesTerms && (
+                  <>
+                    <td className="right mono">{pct(c.wcInterestPct)}</td>
+                    <td className="right mono">{pct(c.lcInterestPct)}</td>
+                    <td className="right mono">{pct(c.marginPct)}</td>
+                    <td className="right mono">{pct(c.commissionPct)}</td>
+                  </>
+                )}
+                {hasActions && (
                   <td className="right">
-                    <button className="btn small" onClick={() => openEdit(c)}>
-                      Edit
-                    </button>
+                    {removal.actions(
+                      c,
+                      canEdit && (
+                        <button className="btn small" onClick={() => openEdit(c)}>
+                          Edit
+                        </button>
+                      ),
+                    )}
                   </td>
                 )}
               </tr>
@@ -239,6 +264,8 @@ export function CustomersPage() {
               <label>Freight terms</label>
               <input value={form.freightTerms} onChange={(e) => setForm({ ...form, freightTerms: e.target.value })} />
             </Field>
+            {seesTerms && (
+              <>
             <Field>
               <label>Working capital interest %</label>
               <NumberInput step="0.01" value={form.wcInterestPct} onChange={(n) => setForm({ ...form, wcInterestPct: n })} />
@@ -256,6 +283,8 @@ export function CustomersPage() {
               <label>Commission %</label>
               <NumberInput step="0.01" value={form.commissionPct} onChange={(n) => setForm({ ...form, commissionPct: n })} />
             </Field>
+              </>
+            )}
           </div>
           <div className="modal-actions">
             <button className="btn" onClick={() => setShowForm(false)}>
@@ -267,6 +296,7 @@ export function CustomersPage() {
           </div>
         </Modal>
       )}
+      {removal.dialog}
     </div>
   );
 }

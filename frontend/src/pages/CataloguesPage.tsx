@@ -1,25 +1,25 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, openBinary, errorMessage } from '../api';
-import { useAuth } from '../AuthContext';
+import { useCan } from '../AuthContext';
 import { date } from '../lib/format';
 import { Alert } from '../components/Alert';
 import { Modal } from '../components/Modal';
-import { CATALOGUE_LAYOUT_LABELS, canUseCatalogues, type Catalogue } from '../types';
+import { CATALOGUE_LAYOUT_LABELS, type Catalogue } from '../types';
 
 export function CataloguesPage() {
-  const { user } = useAuth();
+  const can = useCan();
+  const canAdd = can('catalogues.add');
+  const canEdit = can('catalogues.edit');
+  const canDelete = can('catalogues.delete');
   const [list, setList] = useState<Catalogue[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<Catalogue | null>(null);
-  const privileged = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
 
   const load = () => api.get<Catalogue[]>('/catalogues').then(setList).catch((e) => setError(errorMessage(e)));
   useEffect(() => {
-    if (canUseCatalogues(user?.role)) load();
-  }, [user]);
-
-  if (!canUseCatalogues(user?.role)) return <Alert type="error">Catalogues are for merchandisers, Supervisors and Admins.</Alert>;
+    load();
+  }, []);
 
   async function pdf(c: Catalogue) {
     setError(null);
@@ -45,9 +45,11 @@ export function CataloguesPage() {
     <div>
       <div className="toolbar">
         <h2>Catalogues</h2>
-        <Link to="/catalogues/new" className="btn primary">
-          + New catalogue
-        </Link>
+        {canAdd && (
+          <Link to="/catalogues/new" className="btn primary">
+            + New catalogue
+          </Link>
+        )}
       </div>
       <p className="muted" style={{ marginTop: 0 }}>
         A catalogue is a saved selection of library designs for a customer, exported as a PDF. Prices are never included.
@@ -58,7 +60,12 @@ export function CataloguesPage() {
       ) : list.length === 0 ? (
         <div className="panel">
           <p className="muted" style={{ margin: 0 }}>
-            No catalogues yet. Start one here, or tick designs in the <Link to="/library">product library</Link> and choose "Add to catalogue".
+            No catalogues yet.{' '}
+            {canAdd && (
+              <>
+                Start one here, or tick designs in the <Link to="/library">product library</Link> and choose "Add to catalogue".
+              </>
+            )}
           </p>
         </div>
       ) : (
@@ -77,7 +84,6 @@ export function CataloguesPage() {
             </thead>
             <tbody>
               {list.map((c) => {
-                const mayChange = privileged; // only a Supervisor/Admin changes or deletes a saved catalogue
                 return (
                   <tr key={c.id}>
                     <td>
@@ -93,9 +99,9 @@ export function CataloguesPage() {
                         PDF
                       </button>
                       <Link className="btn small" style={{ marginRight: 6 }} to={`/catalogues/${c.id}`}>
-                        {mayChange ? 'Edit' : 'View'}
+                        {canEdit ? 'Edit' : 'View'}
                       </Link>
-                      {mayChange && (
+                      {canDelete && (
                         <button className="btn small danger-ghost" onClick={() => setToDelete(c)}>
                           Delete
                         </button>
