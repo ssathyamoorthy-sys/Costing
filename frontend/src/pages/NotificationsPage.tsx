@@ -76,7 +76,7 @@ export function NotificationsPage() {
                 <div>{n.message}</div>
                 <div className="muted when">
                   {dateTime(n.createdAt)}
-                  {n.emailSent && ', also sent by e-mail'}
+                  {n.emailSent && ', also sent by email'}
                 </div>
               </div>
               {!n.read && (

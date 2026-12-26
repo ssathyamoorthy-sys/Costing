@@ -99,6 +99,13 @@ export async function uploadFile<T>(path: string, file: File): Promise<T> {
   return sendForm<T>(path, form);
 }
 
+/** Several files in one go. */
+export async function uploadFiles<T>(path: string, files: File[]): Promise<T> {
+  const form = new FormData();
+  files.forEach((f) => form.append('files', f));
+  return sendForm<T>(path, form);
+}
+
 /** Uploads a screenshot/Excel/CSV file, or pasted email text, for AI-assisted quote extraction.
  * `quoteId` scopes the extraction to an existing quote (customer already fixed, skipped). */
 export async function aiExtractQuote(input: { file?: File; emailText?: string; quoteId?: number }): Promise<ExtractionResult> {

@@ -41,6 +41,7 @@ import { ALLOCATED_INCOTERMS, INCOTERM_LABELS, computeFreightAllocation } from '
 import { Field } from '../components/Field';
 import { NumberInput } from '../components/NumberInput';
 import { ProformaInvoices } from '../components/ProformaInvoices';
+import { PurchaseOrders } from '../components/PurchaseOrders';
 import { count, date, dateTime, money, num, pct, toPercentInput } from '../lib/format';
 import { itemSize } from '../lib/itemSize';
 import { quoteValue, ratePerSet as storedRatePerSet, shortQuoteNo, statusLabel } from '../lib/quoteStatus';
@@ -317,7 +318,7 @@ export function QuoteDetailPage() {
   const [acceptedComponents, setAcceptedComponents] = useState<Record<number, Set<string>>>({});
   const [pricingHistory, setPricingHistory] = useState<CustomerPricingHistoryRow[]>([]);
   const [importMessage, setImportMessage] = useState<string | null>(null);
-  const [uploading, setUploading] = useState<'cost sheet' | 'purchase order' | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
   const [showForm, setShowForm] = useState(false);
@@ -594,7 +595,7 @@ export function QuoteDetailPage() {
   const canSendBack = quote.status === 'PENDING_APPROVAL' && can('quotes.return') && (user?.rights['quotes.view'] === 'all' || !isOwner);
   const latestReturn = quote.returns?.[0];
   const canMarkSent = quote.status === 'APPROVED' && can('quotes.edit') && handles;
-  const canUploadPO = !quote.locked && can('quotes.edit') && handles;
+  const canChangePO = !quote.locked && can('quotes.edit') && handles;
   const canLock = can('quotes.lock') && (quote.status === 'SENT' || quote.status === 'CONVERTED_TO_ORDER') && !quote.locked;
   const canRecordOutcome = quote.status === 'SENT' && can('quotes.edit') && handles;
   const hasWorkflowActions = canSubmit || canApproveOrReject || canSendBack || canMarkSent || canLock || canRecordOutcome;
@@ -1229,7 +1230,7 @@ export function QuoteDetailPage() {
     if (!file) return;
     e.target.value = '';
     setImportMessage(null);
-    setUploading('cost sheet');
+    setUploading(true);
     act.run(async () => {
       const result = await uploadFile<{
         changed: boolean;
@@ -1250,18 +1251,7 @@ export function QuoteDetailPage() {
       }
       setWarnings(result.warnings || []);
       await load();
-    }).finally(() => setUploading(null));
-  }
-
-  function handlePurchaseOrderUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    e.target.value = '';
-    setUploading('purchase order');
-    act.run(async () => {
-      await uploadFile(`/quotes/${quote!.id}/purchase-order`, file);
-      await load();
-    }).finally(() => setUploading(null));
+    }).finally(() => setUploading(false));
   }
 
   function applyLineMarginOverride(lineId: number) {
@@ -2257,7 +2247,7 @@ export function QuoteDetailPage() {
         )}
         {canOverridePrices && (
           <label className={`btn small${act.busy ? ' disabled' : ''}`}>
-            {uploading === 'cost sheet' ? 'Uploading...' : 'Upload revised cost sheet'}
+            {uploading ? 'Uploading...' : 'Upload revised cost sheet'}
             <input type="file" accept=".xlsx" className="file-in-button" onChange={handleCostSheetUpload} disabled={act.busy} />
           </label>
         )}
@@ -2391,29 +2381,9 @@ export function QuoteDetailPage() {
           <Fact label="Created by">{quote.createdBy?.name}</Fact>
           <Fact label="Last edited">{dateTime(quote.updatedAt)}</Fact>
           {shortQuoteNo(quote.quoteNo) !== quote.quoteNo && <Fact label="Temporary number">{quote.quoteNo}</Fact>}
-          <Fact label="Purchase order">
-            {quote.purchaseOrderFileName ? (
-              <>
-                <button className="link" onClick={() => download('purchase-order', quote.purchaseOrderFileName!)}>
-                  {quote.purchaseOrderFileName}
-                </button>
-                <div className="hint">
-                  Uploaded by {quote.purchaseOrderUploadedBy?.name}
-                  {quote.purchaseOrderUploadedAt && `, ${date(quote.purchaseOrderUploadedAt)}`}
-                </div>
-              </>
-            ) : (
-              <span className="muted">{canLock || quote.status === 'CONVERTED_TO_ORDER' ? 'None yet, needed before "Lock & finalize"' : 'None yet'}</span>
-            )}
-            {' '}
-            {canUploadPO && (
-              <label className={`link${act.busy ? ' disabled' : ''}`}>
-                {uploading === 'purchase order' ? 'Uploading...' : quote.purchaseOrderFileName ? 'Replace' : 'Upload'}
-                <input type="file" accept=".pdf,.jpg,.jpeg,.png" className="file-in-button" aria-label="Upload the purchase order" onChange={handlePurchaseOrderUpload} disabled={act.busy} />
-              </label>
-            )}
-          </Fact>
         </dl>
+
+        <PurchaseOrders quoteId={quote.id} files={quote.purchaseOrders} canChange={canChangePO} needed={canLock || quote.status === 'CONVERTED_TO_ORDER'} onChanged={load} />
 
         {editingShipping && (
           <div className="inline-form">

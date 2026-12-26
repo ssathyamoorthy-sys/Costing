@@ -20,7 +20,7 @@ import {
   type ResolvedCostInputs,
 } from '../costing/computeSet';
 import { resolveCurrentRate } from '../lib/rates';
-import { buysYarn, notifyUser, notifyWhoever } from '../lib/notify';
+import { buysYarn, emailOthers, notifyUser, notifyWhoever } from '../lib/notify';
 import { generateQuotePdf } from '../pdf/quotePdf';
 import { dumpWorkbookAsText } from '../xlsx/helpers';
 import { buildPriceListWorkbook } from '../xlsx/buildPriceListWorkbook';
@@ -47,17 +47,27 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 export const quotesRouter = Router();
 quotesRouter.use(requireAuth);
 
-// Every column of a quote except the attached Purchase Order's bytes (up to 10 MB), which only the
-// download route needs - anything that answers with a quote selects these instead.
+// Every column of a quote that is still used - anything that answers with a quote selects these. The
+// purchase order columns are left over from when there was one file, with its bytes on the quote itself.
+type OldPurchaseOrderColumn = Extract<Prisma.QuoteScalarFieldEnum, `purchaseOrder${string}`>;
 const quoteColumns = Object.fromEntries(
   Object.values(Prisma.QuoteScalarFieldEnum)
-    .filter((f) => f !== 'purchaseOrderData')
+    .filter((f) => !f.startsWith('purchaseOrder'))
     .map((f) => [f, true]),
-) as Omit<Record<Prisma.QuoteScalarFieldEnum, true>, 'purchaseOrderData'>;
+) as Omit<Record<Prisma.QuoteScalarFieldEnum, true>, OldPurchaseOrderColumn>;
+
+// The purchase order files of a quote, without their bytes (up to 10 MB each).
+const purchaseOrders = { select: { id: true, fileName: true, uploadedAt: true, uploadedBy: { select: { name: true } } }, orderBy: { id: 'asc' } } as const;
 
 // What is sent about the people on a quote. managerId lets the page know whether the viewer is its owner's
 // manager (they may send it back for correction, but not edit or approve it).
 const ownerFields = { id: true, name: true, managerId: true } as const;
+
+/** Whoever buys the yarn hears when a quote counts on another price, or on buying fabric. */
+async function tellPurchase(title: string, message: string) {
+  await notifyWhoever(buysYarn, 'quoteBuying', title, message);
+  await emailOthers('quoteBuying', title, message);
+}
 
 /** A change to a quote's sets counts as an edit of the quote itself (its "Last edited" date). */
 function markEdited(quoteId: number) {
@@ -264,7 +274,7 @@ quotesRouter.get('/', requireRight('quotes.view'), async (req, res) => {
   const user = req.user!;
   const quotes = await prisma.quote.findMany({
     where: req.query.mine === 'true' ? ownedBy([user.userId]) : visibleQuotes(user),
-    select: { ...quoteColumns, customer: true, createdBy: { select: ownerFields }, assignedTo: { select: ownerFields }, lines: { include: lineFull } },
+    select: { ...quoteColumns, customer: true, createdBy: { select: ownerFields }, assignedTo: { select: ownerFields }, purchaseOrders, lines: { include: lineFull } },
     orderBy: { createdAt: 'desc' },
   });
   res.json(quotes.map((q) => ({ ...sanitizeQuoteTerms(q, user), owner: ownerOf(q), lines: q.lines.map((l) => sanitizeLine(l, user)) })));
@@ -334,7 +344,7 @@ quotesRouter.get('/:id', async (req, res) => {
       assignedTo: { select: ownerFields },
       approvedBy: { select: { name: true } },
       lockedBy: { select: { name: true } },
-      purchaseOrderUploadedBy: { select: { name: true } },
+      purchaseOrders,
       returns: { orderBy: { returnedAt: 'desc' }, include: { returnedBy: { select: { name: true } } } },
       lines: { include: lineFull },
     },
@@ -765,11 +775,7 @@ quotesRouter.post('/:id/segments/:segmentId/greige', ...mayPrice, async (req, re
     return res.status(422).json({ error: err.message });
   }
 
-  await notifyWhoever(
-    buysYarn,
-    'Greige to be bought for a quote',
-    `Quote #${quote.quoteNo}: ${segment.product.code} is now costed as bought fabric at Rs.${parsed.data.greigePricePerKg}/kg instead of being woven in-house.`,
-  );
+  await tellPurchase('Greige to be bought for a quote', `Quote #${quote.quoteNo}: ${segment.product.code} is now costed as bought fabric at Rs.${parsed.data.greigePricePerKg}/kg instead of being woven in-house.`);
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: quoteLineId }, include: lineFull });
   const after = updatedLine.costBreakupJson ? (JSON.parse(updatedLine.costBreakupJson).ratePerSet ?? {}) : {};
@@ -799,11 +805,7 @@ quotesRouter.delete('/:id/segments/:segmentId/greige', ...mayPrice, async (req, 
     return res.status(422).json({ error: err.message });
   }
 
-  await notifyWhoever(
-    buysYarn,
-    'Greige purchase withdrawn from a quote',
-    `Quote #${quote.quoteNo}: ${segment.product.code} is costed as woven in-house again (the Rs.${previousPrice}/kg greige purchase no longer applies).`,
-  );
+  await tellPurchase('Greige purchase withdrawn from a quote', `Quote #${quote.quoteNo}: ${segment.product.code} is costed as woven in-house again (the Rs.${previousPrice}/kg greige purchase no longer applies).`);
 
   const updatedLine = await prisma.quoteLine.findUniqueOrThrow({ where: { id: quoteLineId }, include: lineFull });
   const after = updatedLine.costBreakupJson ? (JSON.parse(updatedLine.costBreakupJson).ratePerSet ?? {}) : {};
@@ -1407,7 +1409,7 @@ async function findAssignee(userId: number, createdById?: number) {
 
 async function notifyAssigned(quote: { quoteNo: string }, customerName: string, userId: number, byId: number) {
   const by = await prisma.user.findUnique({ where: { id: byId }, select: { name: true } });
-  await notifyUser(userId, 'Quote assigned to you', `Quote #${quote.quoteNo} for ${customerName} was assigned to you by ${by?.name ?? 'a Supervisor'}.`);
+  await notifyUser(userId, 'quoteAssigned', 'Quote assigned to you', `Quote #${quote.quoteNo} for ${customerName} was assigned to you by ${by?.name ?? 'a Supervisor'}.`);
 }
 
 const assignSchema = z.object({ userId: z.number().int().positive() });
@@ -1434,8 +1436,9 @@ quotesRouter.post('/:id/assign', requireRight('quotes.assign'), async (req, res)
   const actorId = req.user!.userId;
   if (target.id !== actorId) await notifyAssigned(quote, quote.customer.name, target.id, actorId);
   if (before.id !== actorId && before.active) {
-    await notifyUser(before.id, 'Quote handed over', `Quote #${quote.quoteNo} for ${quote.customer.name} is now with ${target.name}.`);
+    await notifyUser(before.id, 'quoteAssigned', 'Quote handed over', `Quote #${quote.quoteNo} for ${quote.customer.name} is now with ${target.name}.`);
   }
+  await emailOthers('quoteAssigned', 'Quote handed over', `Quote #${quote.quoteNo} for ${quote.customer.name} went from ${before.name} to ${target.name}.`);
   res.json({ owner: { id: target.id, name: target.name } });
 });
 
@@ -2030,8 +2033,7 @@ quotesRouter.post('/:id/segments/:segmentId/material-override', ...mayPrice, asy
   if (!priced.ok) return res.status(422).json({ error: priced.error });
   const { warnings } = priced;
 
-  await notifyWhoever(
-    buysYarn,
+  await tellPurchase(
     'Price override used on a quote',
     `Quote #${segment.quoteLine.quote.quoteNo}: supervisor overrode "${material.code}" to Rs.${parsed.data.overridePricePerKg}/kg for this quote only.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`,
   );
@@ -2177,18 +2179,22 @@ quotesRouter.post('/:id/submit', requireRight('quotes.edit'), async (req, res) =
   ]);
   const owner = ownerOf(quote);
   const who = owner.name;
+  const title = wasReturned ? 'Quote resubmitted after correction' : 'Quote pending approval';
   const approvers = await notifyWhoever(
     (u) => can(u, 'quotes.approve') && sees(quote, u),
-    wasReturned ? 'Quote resubmitted after correction' : 'Quote pending approval',
+    'quoteSubmitted',
+    title,
     wasReturned
       ? `Quote #${quote.quoteNo} was corrected by ${who} and resubmitted for approval.`
       : `Quote #${quote.quoteNo} submitted by merchandiser for approval.`,
     { orAdmin: true },
   );
   // Their manager (if any) is told too, so they can follow their team's quotes through.
+  const fromWhom = `Quote #${quote.quoteNo} from ${who} is ${wasReturned ? 'resubmitted' : 'submitted'} for approval.`;
   if (owner.managerId && !approvers.includes(owner.managerId)) {
-    await notifyUser(owner.managerId, wasReturned ? 'Team quote resubmitted' : 'Team quote submitted', `Quote #${quote.quoteNo} from ${who} is ${wasReturned ? 'resubmitted' : 'submitted'} for approval.`);
+    await notifyUser(owner.managerId, 'quoteSubmitted', wasReturned ? 'Team quote resubmitted' : 'Team quote submitted', fromWhom);
   }
+  await emailOthers('quoteSubmitted', title, fromWhom);
   res.json(updated);
 });
 
@@ -2220,14 +2226,16 @@ quotesRouter.post('/:id/return', requireRight('quotes.return'), async (req, res)
   ]);
 
   const message = `Quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`;
-  await notifyUser(ownerIdOf(quote), 'Quote sent back for correction', message);
+  await notifyUser(ownerIdOf(quote), 'quoteReturned', 'Quote sent back for correction', message);
   const managerId = owner.managerId;
+  const fromWhom = `${owner.name}'s quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`;
   if (managerId && managerId !== req.user!.userId && managerId !== owner.id) {
-    await notifyUser(managerId, 'Team quote sent back', `${owner.name}'s quote #${quote.quoteNo} was sent back for correction by ${actor?.name ?? 'a reviewer'}. Remarks: ${remarks}`);
+    await notifyUser(managerId, 'quoteReturned', 'Team quote sent back', fromWhom);
   }
+  await emailOthers('quoteReturned', 'Quote sent back for correction', fromWhom);
   // A manager's send-back takes the quote out of the approvers' queue - tell them why it moved.
   if (!can(req.user!, 'quotes.approve')) {
-    await notifyWhoever((u) => can(u, 'quotes.approve') && sees(quote, u), 'Quote sent back by manager', `Quote #${quote.quoteNo} (${owner.name}) was sent back for correction by ${actor?.name ?? 'their manager'}. Remarks: ${remarks}`);
+    await notifyWhoever((u) => can(u, 'quotes.approve') && sees(quote, u), 'quoteReturned', 'Quote sent back by manager', `Quote #${quote.quoteNo} (${owner.name}) was sent back for correction by ${actor?.name ?? 'their manager'}. Remarks: ${remarks}`);
   }
   res.json(updated);
 });
@@ -2246,9 +2254,10 @@ quotesRouter.post('/:id/approve', requireRight('quotes.approve'), async (req, re
     data: { status: 'APPROVED', approvedById: req.user!.userId, approvedAt: new Date(), quoteNo, remarks },
     select: quoteColumns,
   });
-  await notifyUser(ownerIdOf(quote), 'Quote approved', `Quote #${quoteNo} was approved.`);
+  await notifyUser(ownerIdOf(quote), 'quoteApproved', 'Quote approved', `Quote #${quoteNo} was approved.`);
   // Whoever locks quotes without approving them hears that one is on its way.
-  await notifyWhoever((u) => can(u, 'quotes.lock') && !can(u, 'quotes.approve') && sees(quote, u), 'Quote approved', `Quote #${quoteNo} was approved and is pending conversion to order / CVN.`);
+  await notifyWhoever((u) => can(u, 'quotes.lock') && !can(u, 'quotes.approve') && sees(quote, u), 'quoteApproved', 'Quote approved', `Quote #${quoteNo} was approved and is pending conversion to order / CVN.`);
+  await emailOthers('quoteApproved', 'Quote approved', `Quote #${quoteNo} was approved.`);
   res.json(updated);
 });
 
@@ -2264,7 +2273,9 @@ quotesRouter.post('/:id/reject', requireRight('quotes.approve'), async (req, res
     data: { status: 'REJECTED', approvedById: req.user!.userId, approvedAt: new Date(), remarks },
     select: quoteColumns,
   });
-  await notifyUser(ownerIdOf(quote), 'Quote rejected', `Quote #${quote.quoteNo} was rejected.${remarks ? ` Reason: ${remarks}` : ''}`);
+  const message = `Quote #${quote.quoteNo} was rejected.${remarks ? ` Reason: ${remarks}` : ''}`;
+  await notifyUser(ownerIdOf(quote), 'quoteRejected', 'Quote rejected', message);
+  await emailOthers('quoteRejected', 'Quote rejected', message);
   res.json(updated);
 });
 
@@ -2276,48 +2287,52 @@ quotesRouter.post('/:id/mark-sent', ...mayFollowUp, async (req, res) => {
   res.json(await prisma.quote.update({ where: { id: quoteId }, data: { status: 'SENT', sentAt: new Date() }, select: quoteColumns }));
 });
 
-// Attach the customer's Purchase Order once the enquiry is converted to an order. One file per quote -
-// re-uploading overwrites it. Required before "Lock & Finalize" can generate the CVN (enforced there,
-// not here).
-quotesRouter.post('/:id/purchase-order', ...mayFollowUp, upload.single('file'), async (req, res) => {
+// The customer's Purchase Order, once the enquiry is converted to an order: up to three files, added or
+// removed one by one. Required before "Lock & Finalize" can generate the CVN (enforced there, not here).
+const MAX_PURCHASE_ORDERS = 3;
+const uploadPurchaseOrders = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: MAX_PURCHASE_ORDERS } });
+
+/** Once the quote is locked, its CVN stands on the purchase order it was locked with. */
+async function untilLocked(req: Request, res: Response, next: NextFunction) {
+  const quote = await prisma.quote.findUnique({ where: { id: Number(req.params.id) }, select: { locked: true } });
+  return quote?.locked ? res.status(409).json({ error: 'This quote is already locked - the Purchase Order can no longer be changed' }) : next();
+}
+
+quotesRouter.post('/:id/purchase-orders', ...mayFollowUp, untilLocked, uploadPurchaseOrders.array('files'), async (req, res) => {
   const quoteId = Number(req.params.id);
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded (field name must be "file")' });
+  const files = ((req.files ?? []) as Express.Multer.File[]).map((f) => ({ quoteId, fileName: uploadedFileName(f.originalname), mimeType: f.mimetype, data: f.buffer, uploadedById: req.user!.userId }));
+  if (!files.length) return res.status(400).json({ error: 'Choose a file first.' });
+  const wrongKind = files.find((f) => !/\.(pdf|jpe?g|png)$/i.test(f.fileName));
+  if (wrongKind) return res.status(400).json({ error: `"${wrongKind.fileName}" can't be used. A purchase order has to be a PDF, JPG or PNG file.` });
+  const empty = files.find((f) => !f.data.length);
+  if (empty) return res.status(400).json({ error: `"${empty.fileName}" is empty.` });
 
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
-  if (!quote) return res.status(404).json({ error: 'Not found' });
-  if (quote.locked) {
-    return res.status(409).json({ error: 'This quote is already locked - the Purchase Order can no longer be changed' });
+  // Counted after writing them, so that two uploads at the same moment can't both see room for theirs.
+  const added = await prisma.purchaseOrderFile.createManyAndReturn({ data: files, select: { id: true } });
+  if ((await prisma.purchaseOrderFile.count({ where: { quoteId } })) > MAX_PURCHASE_ORDERS) {
+    await prisma.purchaseOrderFile.deleteMany({ where: { id: { in: added.map((f) => f.id) } } });
+    return res.status(409).json({ error: `A quote can have up to ${MAX_PURCHASE_ORDERS} purchase order files. Remove one to make room.` });
   }
-
-  const updated = await prisma.quote.update({
-    where: { id: quoteId },
-    data: {
-      purchaseOrderFileName: uploadedFileName(req.file.originalname),
-      purchaseOrderMimeType: req.file.mimetype,
-      purchaseOrderData: req.file.buffer,
-      purchaseOrderUploadedAt: new Date(),
-      purchaseOrderUploadedById: req.user!.userId,
-    },
-    include: { purchaseOrderUploadedBy: { select: { name: true } } },
-  });
-  res.status(201).json({
-    purchaseOrderFileName: updated.purchaseOrderFileName,
-    purchaseOrderUploadedAt: updated.purchaseOrderUploadedAt,
-    purchaseOrderUploadedBy: updated.purchaseOrderUploadedBy?.name ?? null,
-  });
+  await markEdited(quoteId);
+  res.status(201).json(await prisma.purchaseOrderFile.findMany({ where: { quoteId }, ...purchaseOrders }));
 });
 
 // Anyone who can see this quote can download its Purchase Order - that
 // includes Finance Manager, who needs it to review before Lock & Finalize.
-quotesRouter.get('/:id/purchase-order', async (req, res) => {
-  const quoteId = Number(req.params.id);
-  const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
-  if (!quote) return res.status(404).json({ error: 'Not found' });
-  if (!quote.purchaseOrderData) return res.status(404).json({ error: 'No Purchase Order on file for this quote' });
+quotesRouter.get('/:id/purchase-orders/:fileId', async (req, res) => {
+  const file = await prisma.purchaseOrderFile.findFirst({ where: { id: Number(req.params.fileId), quoteId: Number(req.params.id) } });
+  if (!file) return res.status(404).json({ error: 'This purchase order is no longer on the quote. Refresh the page.' });
+  res.setHeader('Content-Type', file.mimeType);
+  res.setHeader('Content-Disposition', attachmentHeader(file.fileName));
+  res.send(file.data);
+});
 
-  res.setHeader('Content-Type', quote.purchaseOrderMimeType || 'application/octet-stream');
-  res.setHeader('Content-Disposition', attachmentHeader(quote.purchaseOrderFileName || 'purchase-order'));
-  res.send(quote.purchaseOrderData);
+quotesRouter.delete('/:id/purchase-orders/:fileId', ...mayFollowUp, untilLocked, async (req, res) => {
+  const quoteId = Number(req.params.id);
+  const { count } = await prisma.purchaseOrderFile.deleteMany({ where: { id: Number(req.params.fileId), quoteId } });
+  if (!count) return res.status(404).json({ error: 'This purchase order is no longer on the quote. Refresh the page.' });
+  await markEdited(quoteId);
+  res.status(204).send();
 });
 
 // Final approval of the negotiated price - generates the irrevocable finalReferenceNo (quoteNo itself
@@ -2330,7 +2345,7 @@ quotesRouter.post('/:id/lock', requireRight('quotes.lock'), async (req, res) => 
   if (!['SENT', 'CONVERTED_TO_ORDER'].includes(quote.status)) {
     return res.status(409).json({ error: 'Only a quote that has been sent to the customer (or converted to an order) can be locked' });
   }
-  if (!quote.purchaseOrderData) {
+  if (!(await prisma.purchaseOrderFile.count({ where: { quoteId } }))) {
     return res.status(422).json({ error: 'Upload the Purchase Order before locking & finalizing this quote.' });
   }
 
@@ -2344,7 +2359,9 @@ quotesRouter.post('/:id/lock', requireRight('quotes.lock'), async (req, res) => 
     data: { locked: true, lockedAt: new Date(), lockedById: req.user!.userId, finalReferenceNo },
     select: quoteColumns,
   });
-  await notifyUser(ownerIdOf(quote), 'Quote locked & finalized', `Quote #${quote.quoteNo} finalized. Reference #: ${finalReferenceNo}.`);
+  const message = `Quote #${quote.quoteNo} finalized. Reference #: ${finalReferenceNo}.`;
+  await notifyUser(ownerIdOf(quote), 'quoteLocked', 'Quote locked & finalized', message);
+  await emailOthers('quoteLocked', 'Quote locked & finalized', message);
   res.json(updated);
 });
 

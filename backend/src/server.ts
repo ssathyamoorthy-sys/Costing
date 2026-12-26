@@ -30,6 +30,7 @@ import { usersRouter } from './routes/users';
 import { designsRouter } from './routes/designs';
 import { cataloguesRouter } from './routes/catalogues';
 import { rightsRouter } from './routes/rights';
+import { emailAlertsRouter } from './routes/emailAlerts';
 
 // Masters whose records are hidden rather than deleted while something uses them (lib/masterRemoval.ts).
 const CAN_BE_HIDDEN = new Set(['RawMaterial', 'Product', 'Customer', 'ItemType', 'ProcessingCharge', 'AccessoryType', 'HsnCode']);
@@ -59,6 +60,7 @@ app.use('/api/general-settings', generalSettingsRouter);
 app.use('/api/scenario-rules', scenarioRulesRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/rights', rightsRouter);
+app.use('/api/email-alerts', emailAlertsRouter);
 app.use('/api/designs', designsRouter);
 app.use('/api/catalogues', cataloguesRouter);
 

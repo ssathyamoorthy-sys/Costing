@@ -113,6 +113,8 @@ function Users() {
 
   const [resetFor, setResetFor] = useState<ManagedUser | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [emailFor, setEmailFor] = useState<ManagedUser | null>(null);
+  const [email, setEmail] = useState('');
   const [deactivating, setDeactivating] = useState<ManagedUser | null>(null);
   const saving = useAction();
 
@@ -194,6 +196,16 @@ function Users() {
     }
   }
 
+  function saveEmail() {
+    if (!emailFor) return;
+    saving.run(async () => {
+      await api.put(`/users/${emailFor.id}`, { email: email.trim() });
+      setSuccess(email.trim() ? `Alerts for ${emailFor.name} go to ${email.trim()}.` : `${emailFor.name} sees alerts in the app only.`);
+      setEmailFor(null);
+      load();
+    });
+  }
+
   function doResetPassword() {
     if (!resetFor) return;
     saving.run(async () => {
@@ -228,7 +240,7 @@ function Users() {
             <tr>
               <SortableTh label="Username" sortKey="username" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Name" sortKey="name" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortableTh label="Email" sortKey="email" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortableTh label="Email ID" sortKey="email" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortableTh label="Role" sortKey="role" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>Reports to</th>
               <SortableTh label="Status" sortKey="active" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
@@ -240,7 +252,20 @@ function Users() {
               <tr key={u.id}>
                 <td>{u.username}</td>
                 <td>{u.name}</td>
-                <td className="muted">{u.email || '-'}</td>
+                <td>
+                  <span className="muted">{u.email || 'None'}</span>{' '}
+                  <button
+                    className="link"
+                    aria-label={`Change the email ID of ${u.name}`}
+                    onClick={() => {
+                      begin();
+                      setEmail(u.email ?? '');
+                      setEmailFor(u);
+                    }}
+                  >
+                    {u.email ? 'Change' : 'Add'}
+                  </button>
+                </td>
                 <td>
                   <select aria-label={`Role of ${u.username}`} value={u.role} onChange={(e) => updateRole(u, e.target.value as Role)} disabled={u.id === me?.id}>
                     {ROLES.map((r) => (
@@ -304,8 +329,8 @@ function Users() {
               <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. Kavitha R" />
             </Field>
             <Field>
-              <label>Email (optional)</label>
-              <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} type="email" placeholder="For approval notices" />
+              <label>Email ID (optional)</label>
+              <input value={newEmail} onChange={(e) => setNewEmail(e.target.value)} type="email" placeholder="For alerts" />
             </Field>
             <Field>
               <label>Role</label>
@@ -360,6 +385,24 @@ function Users() {
             </button>
             <button className="btn primary" onClick={doResetPassword} disabled={saving.busy || resetPassword.length < 8}>
               Reset password
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {emailFor && (
+        <Modal title={`Email ID of ${emailFor.name}`} onClose={() => setEmailFor(null)} error={saving.error}>
+          <Field>
+            <label>Email ID</label>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && saveEmail()} placeholder="None" autoComplete="off" />
+          </Field>
+          <p className="hint">Alerts are emailed here. Leave it empty to show them in the app only.</p>
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setEmailFor(null)}>
+              Cancel
+            </button>
+            <button className="btn primary" onClick={saveEmail} disabled={saving.busy || email.trim() === (emailFor.email ?? '')}>
+              Save
             </button>
           </div>
         </Modal>

@@ -9,7 +9,7 @@ import { addRemoval, anyLinked } from '../lib/masterRemoval';
 import { can } from '../lib/rights';
 import { resolveCurrentRate } from '../lib/rates';
 import { parseDay, startOfDay } from '../lib/dates';
-import { notifyUser, notifyWhoever } from '../lib/notify';
+import { emailOthers, notifyUser, notifyWhoever } from '../lib/notify';
 import { buildWorkbook, parseWorkbookSheet } from '../xlsx/helpers';
 import { numberCell } from '../xlsx/importValues';
 
@@ -201,10 +201,12 @@ rawMaterialsRouter.post('/:id/rates', requireRight('rawMaterials.enterRates'), a
 
   await notifyWhoever(
     (u) => can(u, 'rawMaterials.approveRates'),
+    'rateSubmitted',
     'Rate approval needed',
     `New rate ₹${parsed.data.pricePerKg}/kg submitted for "${material.code}" - awaiting your approval.`,
     { orAdmin: true },
   );
+  await emailOthers('rateSubmitted', 'Rate approval needed', `New rate ₹${parsed.data.pricePerKg}/kg submitted for "${material.code}", waiting for approval.`);
 
   res.status(201).json(rate);
 });
@@ -227,12 +229,14 @@ rawMaterialsRouter.post('/rates/:rateId/approve', requireRight('rawMaterials.app
     data: { validTo: toApprove.validFrom },
   });
 
-  const rate = await prisma.rawMaterialRate.update({
+  const { rawMaterial, ...rate } = await prisma.rawMaterialRate.update({
     where: { id: rateId },
     data: { status: 'APPROVED', approvedById: req.user!.userId, approvedAt: new Date() },
+    include: { rawMaterial: { select: { code: true } } },
   });
 
-  await notifyUser(rate.enteredById, `Rate approved`, `Your submitted rate ₹${rate.pricePerKg}/kg was approved.`);
+  await notifyUser(rate.enteredById, 'rateDecided', 'Rate approved', `Your submitted rate ₹${rate.pricePerKg}/kg was approved.`);
+  await emailOthers('rateDecided', 'Rate approved', `The rate ₹${rate.pricePerKg}/kg for "${rawMaterial.code}" was approved.`);
   res.json(rate);
 });
 
@@ -242,15 +246,14 @@ rawMaterialsRouter.post('/rates/:rateId/reject', requireRight('rawMaterials.appr
   const toReject = await prisma.rawMaterialRate.findUnique({ where: { id: rateId } });
   if (!toReject) return res.status(404).json({ error: 'Rate not found' });
   if (toReject.status !== 'PENDING') return res.status(409).json({ error: `This rate was already ${toReject.status.toLowerCase()}. Refresh to see the latest.` });
-  const rate = await prisma.rawMaterialRate.update({
+  const { rawMaterial, ...rate } = await prisma.rawMaterialRate.update({
     where: { id: rateId },
     data: { status: 'REJECTED', approvedById: req.user!.userId, approvedAt: new Date(), rejectReason: reason },
+    include: { rawMaterial: { select: { code: true } } },
   });
 
-  await notifyUser(
-    rate.enteredById,
-    `Rate rejected`,
-    `Your submitted rate ₹${rate.pricePerKg}/kg was rejected.${reason ? ` Reason: ${reason}` : ''}`,
-  );
+  const why = reason ? ` Reason: ${reason}` : '';
+  await notifyUser(rate.enteredById, 'rateDecided', 'Rate rejected', `Your submitted rate ₹${rate.pricePerKg}/kg was rejected.${why}`);
+  await emailOthers('rateDecided', 'Rate rejected', `The rate ₹${rate.pricePerKg}/kg for "${rawMaterial.code}" was rejected.${why}`);
   res.json(rate);
 });

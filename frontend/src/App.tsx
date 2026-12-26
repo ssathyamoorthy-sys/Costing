@@ -17,6 +17,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { ExchangeRatesPage } from './pages/ExchangeRatesPage';
 import { GeneralSettingsPage } from './pages/GeneralSettingsPage';
 import { UsersPage } from './pages/UsersPage';
+import { EmailAlertsPage } from './pages/EmailAlertsPage';
 import { ProformaPage } from './pages/ProformaPage';
 import { QuotesListPage } from './pages/QuotesListPage';
 import { QuoteDetailPage } from './pages/QuoteDetailPage';
@@ -96,6 +97,7 @@ export default function App() {
         <Route path="/exchange-rates" element={<ExchangeRatesPage />} />
         <Route path="/general-settings" element={<GeneralSettingsPage />} />
         <Route path="/users" element={<UsersPage />} />
+        <Route path="/email-alerts" element={<EmailAlertsPage />} />
         <Route path="/notifications" element={<NotificationsPage />} />
         <Route path="/change-password" element={<ChangePasswordPage />} />
       </Route>

@@ -1,6 +1,6 @@
 import { prisma } from './prisma';
 
-export type AuditEntityType = 'Product' | 'Design' | 'Customer' | 'RawMaterial' | 'ItemType' | 'AccessoryType' | 'Rights' | 'ProcessingCharge' | 'HsnCode' | 'ExchangeRate' | 'GeneralSetting' | 'ScenarioRule' | 'ProformaInvoice';
+export type AuditEntityType = 'Product' | 'Design' | 'Customer' | 'RawMaterial' | 'ItemType' | 'AccessoryType' | 'Rights' | 'EmailAlerts' | 'ProcessingCharge' | 'HsnCode' | 'ExchangeRate' | 'GeneralSetting' | 'ScenarioRule' | 'ProformaInvoice';
 
 export interface FieldChange {
   field: string;

@@ -43,25 +43,23 @@ to run on the office network only — not exposed to the public internet.
    refuses to start if `JWT_SECRET` is missing or still the dev default,
    instead of silently running with a guessable secret.
 
-   **To also get real emails** (quote submitted → Supervisor, quote approved →
-   the merchandiser and every Finance Manager, rate approvals, price overrides,
-   etc. - every notification the app raises already tries to email, not just
-   show in-app), add five more lines to the same `backend\.env`:
-   ```
-   SMTP_HOST="smtp.office365.com"
-   SMTP_PORT=587
-   SMTP_USER="costing@adwaithlakshmi.in"
-   SMTP_PASS="<the mailbox password, or an app password if 2FA is on>"
-   SMTP_FROM="costing@adwaithlakshmi.in"
-   ```
-   (Gmail works the same way with `smtp.gmail.com` and an
-   [app password](https://support.google.com/accounts/answer/185833) instead of
-   the regular one, since Gmail blocks plain password SMTP login.) Without
-   these five lines, every notification still appears in-app (bell icon +
-   Notifications page) - emails are just silently skipped, logged to the
-   server console as `[mailer] SMTP not configured, skipping email to ...`.
-   Restart the service (`net stop`/`net start`, or just re-run
-   `deploy\redeploy.bat`) after adding them.
+   **To also get the alerts by email** (quote waiting for approval, approved,
+   sent back, yarn rates, etc.), nothing is needed in this file: once the app
+   runs, sign in as an Admin, open **Email alerts** under Administration, enter
+   the mailbox the alerts should come from and press "Send a test email". The
+   same page has everyone's email ID and which alerts go out. It takes effect
+   at once, without a restart.
+   - Google: turn on 2-Step Verification for that account and create an
+     [app password](https://support.google.com/accounts/answer/185833); the
+     normal password is refused.
+   - Microsoft 365: "Authenticated SMTP" has to be allowed for the mailbox (admin
+     center: the user, Mail, Manage email apps).
+   - The server must be allowed to reach the mail server on port 587 (or 465).
+
+   The password is stored encrypted with `JWT_SECRET`, so after changing
+   `JWT_SECRET` it has to be entered again. A mailbox set up earlier with
+   `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` lines in this
+   file keeps working until one is saved on the page.
 
    **To enable AI-assisted quote creation** (merchandisers can upload a
    screenshot/Excel file/pasted email and get a quote form pre-filled by
@@ -176,7 +174,9 @@ deploy\rollback.bat
 It asks for confirmation, then moves the code back to exactly the version
 that was running immediately before the last `redeploy.bat` run, rebuilds,
 and restarts the service. Like updating, this never touches your data —
-only the application code moves backward.
+only the application code moves backward. (An older version may not show
+what it doesn't know about yet, such as a second purchase order file on a
+quote. It is kept, and is back after the next update.)
 
 Don't run `redeploy.bat` again right after a rollback until the problem has
 actually been fixed on GitHub - otherwise it just pulls the same broken

@@ -456,14 +456,15 @@ reportsRouter.get('/current-pricing-by-customer', async (req, res) => {
 });
 
 // --- 14. Master data change log ---
-const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'RawMaterial', 'ItemType', 'AccessoryType', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design', 'ProformaInvoice', 'Rights'];
+const FOR_ADMINS = ['Rights', 'EmailAlerts']; // what only an Admin can change, only an Admin can look up
+const AUDIT_ENTITY_TYPES = ['Product', 'Customer', 'RawMaterial', 'ItemType', 'AccessoryType', 'ProcessingCharge', 'HsnCode', 'ExchangeRate', 'GeneralSetting', 'ScenarioRule', 'Design', 'ProformaInvoice', ...FOR_ADMINS];
 
 reportsRouter.get('/change-log', costs, async (req, res) => {
   const { entityType, from, to } = req.query as Record<string, string | undefined>;
   if (!entityType || !AUDIT_ENTITY_TYPES.includes(entityType)) {
     return res.status(400).json({ error: `entityType must be one of ${AUDIT_ENTITY_TYPES.join(', ')}` });
   }
-  if (entityType === 'Rights' && req.user!.role !== 'ADMIN') return res.status(403).json({ error: 'Only an Admin can see changes to rights.' });
+  if (FOR_ADMINS.includes(entityType) && req.user!.role !== 'ADMIN') return res.status(403).json({ error: 'Only an Admin can see these changes.' });
   const logs = await prisma.auditLog.findMany({
     where: { entityType, createdAt: dayRange(from, to) },
     include: { changedBy: { select: { name: true } } },

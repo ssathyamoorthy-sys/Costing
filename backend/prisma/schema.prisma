@@ -41,6 +41,7 @@ model User {
   approvedQuotes      Quote[]                    @relation("ApprovedQuotes")
   lockedQuotes        Quote[]                    @relation("LockedQuotes")
   uploadedPurchaseOrders Quote[]                 @relation("UploadedPurchaseOrders")
+  purchaseOrderFiles     PurchaseOrderFile[]
   quoteRevisions      QuoteRevision[]
   notifications      Notification[]
   quoteTemplates     QuoteTemplate[]
@@ -354,10 +355,12 @@ model Quote {
   lockedBy         User?     @relation("LockedQuotes", fields: [lockedById], references: [id])
   finalReferenceNo String?   @unique
 
-  // The customer's Purchase Order, attachable once the enquiry is "Converted to Order" -
-  // required (enforced in routes/quotes.ts) before "Lock & Finalize" can generate the CVN.
-  // One file per quote, stored inline in the SQLite file itself (not a separate uploads\
-  // folder) so it rides along with the existing backup/snapshot scripts automatically.
+  // The customer's Purchase Order: up to 3 files, at least one of them needed (enforced in
+  // routes/quotes.ts) before "Lock & Finalize" can generate the CVN.
+  purchaseOrders PurchaseOrderFile[]
+
+  // Not used any more: the single file a quote could have before, copied to PurchaseOrderFile. Left as
+  // it was, so that the previous version still finds it after deploy\rollback.bat.
   purchaseOrderFileName     String?
   purchaseOrderMimeType     String?
   purchaseOrderData         Bytes?
@@ -750,6 +753,43 @@ model QuoteTemplateGroupMember {
   templateId Int
   template   QuoteTemplate      @relation(fields: [templateId], references: [id], onDelete: Cascade)
   sortOrder  Int                @default(0)
+}
+
+// Stored inline in the SQLite file itself (not a separate uploads\ folder) so it rides along with the
+// existing backup/snapshot scripts automatically.
+model PurchaseOrderFile {
+  id           Int      @id @default(autoincrement())
+  quoteId      Int
+  quote        Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  fileName     String
+  mimeType     String
+  data         Bytes
+  uploadedAt   DateTime @default(now())
+  uploadedById Int?
+  uploadedBy   User?    @relation(fields: [uploadedById], references: [id])
+
+  @@index([quoteId])
+}
+
+// The mailbox alerts are sent from, set under "Email alerts" by an Admin. One row at most; without it
+// the SMTP_ lines of backend\.env are used, if there are any (lib/mailer.ts).
+model Mailbox {
+  id         Int      @id @default(1)
+  active     Boolean  @default(true)
+  host       String
+  port       Int
+  email      String
+  username   String
+  senderName String
+  password   String   // encrypted with the server's JWT_SECRET (lib/secret.ts), so a copy of the database doesn't give it away
+  updatedAt  DateTime @updatedAt
+}
+
+// An alert whose email settings an Admin has changed. Keys and defaults are in lib/alerts.ts.
+model AlertSetting {
+  key    String  @id
+  email  Boolean @default(true)
+  alsoTo String  @default("") // more addresses, comma-separated
 }
 
 model GeneralSetting {

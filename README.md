@@ -54,10 +54,9 @@ you're done. No separate frontend server needed.
 **Before going live**, set real values in `backend/.env`:
 
 - `JWT_SECRET` - change from the placeholder
-- `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` - for
-  email notifications (price overrides, rate approvals, quote status changes).
-  Until these are set, notifications still appear in-app but emails are
-  silently skipped (logged to the server console).
+- `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` - optional:
+  the mailbox for email alerts, only used until an Admin saves one under
+  Administration, Email alerts.
 - `DATABASE_URL` - defaults to a local `dev.db` file; point it at wherever you
   want the SQLite file to live on the server (back this file up regularly -
   it's the entire database).
@@ -108,6 +107,16 @@ you're done. No separate frontend server needed.
   Designer adds new designs (always Drafts - an Excel import can add designs but
   skips codes already in the library) and adds photos to a Draft; a merchandiser
   builds catalogues but, once saved, cannot change or delete them.
+- **Purchase order**: up to 3 files per quote (PDF, JPG or PNG, 10 MB each),
+  dropped onto the quote or chosen. At least one is needed before "Lock &
+  finalize"; after that they can't be changed.
+- **Email alerts** (Administration, Admin only): the mailbox alerts are sent from,
+  with a test email, everyone's email ID, and for each of the nine kinds of alert
+  whether it is emailed and to which other addresses (`lib/alerts.ts`). Alerts
+  always show in the app. Emails go out one after the other in the background
+  (`lib/mailer.ts`), so a mail server that is slow or down never holds anyone up;
+  when one can't be sent, the Admins get a notification that says why. The mailbox
+  password is encrypted (`lib/secret.ts`) and never sent to the browser.
 - **User rights** (Users and rights, tab "Rights", Admin only): what each role may
   view, add, edit and delete in every module, plus "special rights" such as seeing
   costs, approving, locking and assigning. A person can be given rights that differ

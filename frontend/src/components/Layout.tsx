@@ -62,7 +62,10 @@ const NAV_SECTIONS: { title: string | null; items: NavItem[] }[] = [
   },
   {
     title: 'Administration',
-    items: [{ to: '/users', label: 'Users and rights', adminOnly: true }],
+    items: [
+      { to: '/users', label: 'Users and rights', adminOnly: true },
+      { to: '/email-alerts', label: 'Email alerts', adminOnly: true },
+    ],
   },
 ];
 

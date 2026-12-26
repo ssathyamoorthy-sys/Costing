@@ -370,6 +370,14 @@ export interface QuoteReturn {
   returnedBy: { name: string };
 }
 
+/** A file of the customer's purchase order, without its contents. */
+export interface PurchaseOrder {
+  id: number;
+  fileName: string;
+  uploadedAt: string;
+  uploadedBy?: { name: string } | null;
+}
+
 export interface Quote {
   id: number;
   quoteNo: string;
@@ -404,9 +412,7 @@ export interface Quote {
   lockedAt?: string | null;
   lockedBy?: { name: string } | null;
   finalReferenceNo?: string | null;
-  purchaseOrderFileName?: string | null;
-  purchaseOrderUploadedAt?: string | null;
-  purchaseOrderUploadedBy?: { name: string } | null;
+  purchaseOrders: PurchaseOrder[];
   version: number;
   submittedAt?: string | null;
   approvedAt?: string | null;

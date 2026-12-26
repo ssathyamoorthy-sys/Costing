@@ -493,7 +493,9 @@ const LOGGED_MASTERS: Record<string, string> = {
   Design: 'Product library',
   ProformaInvoice: 'Proforma invoices',
   Rights: 'User rights',
+  EmailAlerts: 'Email alerts',
 };
+const FOR_ADMINS = ['Rights', 'EmailAlerts']; // what only an Admin can change, only an Admin can look up
 interface ChangeLogRow {
   id: number;
   entityLabel: string;
@@ -530,7 +532,7 @@ function describeChanges(r: ChangeLogRow): string[] {
     .map((c) => (r.action === 'UPDATE' ? `${fieldName(c.field)}: ${changeValue(c.field, c.oldValue)} to ${changeValue(c.field, c.newValue)}` : `${fieldName(c.field)}: ${changeValue(c.field, c.newValue)}`));
 }
 function ChangeLogReport() {
-  const isAdmin = useAuth().user?.role === 'ADMIN'; // who may see changes to rights
+  const isAdmin = useAuth().user?.role === 'ADMIN';
   const [entityType, setEntityType] = useState('Product');
   const range = useDateRange();
   range.qs.set('entityType', entityType);
@@ -543,7 +545,7 @@ function ChangeLogReport() {
           <Field>
             <label>Master</label>
             <select value={entityType} onChange={(e) => setEntityType(e.target.value)}>
-              {Object.entries(LOGGED_MASTERS).filter(([value]) => value !== 'Rights' || isAdmin).map(([value, label]) => (
+              {Object.entries(LOGGED_MASTERS).filter(([value]) => isAdmin || !FOR_ADMINS.includes(value)).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>

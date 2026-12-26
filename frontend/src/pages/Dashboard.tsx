@@ -24,7 +24,7 @@ function waitingFor(user: User, can: Can, quotes: Quote[]): { title: string; emp
   const by = (list: Quote[], ...statuses: string[]) => statuses.flatMap((s) => list.filter((q) => q.status === s).sort((a, b) => (a.submittedAt ?? a.createdAt).localeCompare(b.submittedAt ?? b.createdAt)));
   if (can('quotes.approve')) return { title: 'Waiting for approval', empty: 'No quotes are waiting for approval.', quotes: by(quotes, 'PENDING_APPROVAL') };
 
-  const toLock = can('quotes.lock') ? quotes.filter((q) => q.purchaseOrderFileName && !q.locked) : [];
+  const toLock = can('quotes.lock') ? quotes.filter((q) => q.purchaseOrders.length > 0 && !q.locked) : [];
   const toDo = by(mine, 'RETURNED', 'APPROVED', 'DRAFT');
   if (can('quotes.return')) {
     const team = by(quotes.filter((q) => q.owner.id !== user.id), 'PENDING_APPROVAL');
