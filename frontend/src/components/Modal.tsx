@@ -18,10 +18,11 @@ export function Modal({ title, onClose, children, wide, error }: { title: string
 
   useEffect(() => {
     // Focus something inside the dialog as soon as it opens, so keyboard/screen-reader
-    // users land inside it rather than on whatever was focused on the page behind it.
+    // users land inside it rather than on whatever was focused on the page behind it: the field
+    // marked data-first-focus, or else the first one.
     const dialog = dialogRef.current;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    const firstFocusable = dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+    const firstFocusable = dialog?.querySelector<HTMLElement>('[data-first-focus]') ?? dialog?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     (firstFocusable ?? dialog)?.focus();
 
     function onKeyDown(e: KeyboardEvent) {

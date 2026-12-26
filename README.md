@@ -57,6 +57,8 @@ you're done. No separate frontend server needed.
 - `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` - optional:
   the mailbox for email alerts, only used until an Admin saves one under
   Administration, Email alerts.
+- `GEMINI_API_KEY` (or `ANTHROPIC_API_KEY`) - optional: turns on AI filling of quotes
+  from a screenshot, an Excel file or an email. See `deploy/README.md`.
 - `DATABASE_URL` - defaults to a local `dev.db` file; point it at wherever you
   want the SQLite file to live on the server (back this file up regularly -
   it's the entire database).

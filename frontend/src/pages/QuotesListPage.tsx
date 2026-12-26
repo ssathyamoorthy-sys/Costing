@@ -325,6 +325,7 @@ export function QuotesListPage() {
             <Field style={{ gridColumn: '1 / -1' }}>
               <label>Customer enquiry no. (optional)</label>
               <input
+                data-first-focus={customerId !== '' || undefined} // the AI found the customer: the list must not open over the name and the buttons
                 value={customerEnquiryNo}
                 onChange={(e) => setCustomerEnquiryNo(e.target.value)}
                 placeholder="their RFQ / reference number"

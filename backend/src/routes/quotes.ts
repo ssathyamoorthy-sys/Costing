@@ -27,8 +27,7 @@ import { buildPriceListWorkbook } from '../xlsx/buildPriceListWorkbook';
 import { buildDetailedQuoteWorkbook } from '../xlsx/buildDetailedQuoteWorkbook';
 import { parseCostSheetWorkbook } from '../xlsx/importCostSheet';
 import type { CostingBreakup } from '../costing/engine';
-import Anthropic from '@anthropic-ai/sdk';
-import { extractQuoteFromInput, AiExtractNotConfiguredError, type MasterDataContext } from '../lib/aiExtract';
+import { AiExtractNotConfiguredError, AiServiceError, extractQuoteFromInput, type MasterDataContext } from '../lib/aiExtract';
 import { loadPeople, loadPerson, type CurrentUser } from '../lib/currentUser';
 import { mayHandle, NOT_VISIBLE, sees, visibleQuotes } from '../lib/quoteAccess';
 import { can } from '../lib/rights';
@@ -1580,15 +1579,9 @@ quotesRouter.post('/ai-extract', requireAny('quotes.add', 'quotes.edit'), upload
     res.json(result);
   } catch (err) {
     if (err instanceof AiExtractNotConfiguredError) {
-      return res.status(503).json({ error: "AI extraction isn't configured - contact your administrator (ANTHROPIC_API_KEY missing)." });
+      return res.status(503).json({ error: 'AI filling is not set up on the server yet. Tell your administrator: it needs a GEMINI_API_KEY or ANTHROPIC_API_KEY.' });
     }
-    if (err instanceof Anthropic.RateLimitError) return res.status(429).json({ error: 'AI service is busy - try again in a moment.' });
-    if (err instanceof Anthropic.APIConnectionError) return res.status(504).json({ error: 'AI service timed out - try again, or enter the quote manually.' });
-    if (err instanceof Anthropic.AuthenticationError) {
-      console.error('[aiExtract] invalid ANTHROPIC_API_KEY', err);
-      return res.status(500).json({ error: 'AI extraction is misconfigured - contact your administrator.' });
-    }
-    if (err instanceof Anthropic.APIError) return res.status(502).json({ error: 'AI extraction failed - try again, or enter the quote manually.' });
+    if (err instanceof AiServiceError) return res.status(err.status).json({ error: err.message });
     console.error('[aiExtract]', err);
     return res.status(422).json({ error: "AI couldn't produce a usable extraction from this input - try a clearer file, or enter the quote manually." });
   }

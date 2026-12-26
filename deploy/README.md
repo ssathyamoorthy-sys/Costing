@@ -61,19 +61,27 @@ to run on the office network only — not exposed to the public internet.
    `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` lines in this
    file keeps working until one is saved on the page.
 
-   **To enable AI-assisted quote creation** (merchandisers can upload a
-   screenshot/Excel file/pasted email and get a quote form pre-filled by
-   Claude), add one line to the same `backend\.env`:
+   **To enable AI filling** (merchandisers upload a screenshot or an Excel file,
+   or paste an email, and get the quote form filled in to check), add one line
+   to the same `backend\.env`, with a key from Google AI Studio
+   (aistudio.google.com/apikey):
    ```
-   ANTHROPIC_API_KEY="sk-ant-..."
+   GEMINI_API_KEY="<the key>"
    ```
-   Get a key from console.anthropic.com. Each extraction call costs a small
-   fraction of a cent to a few cents depending on input size (an image costs
-   more than plain text) - negligible at normal merchandiser usage volumes.
-   Without this line, the feature is simply unavailable: the "✨ Create from
-   file/email" button still shows, but clicking it returns a clear "AI
-   extraction isn't configured" message instead of failing - nothing else in
-   the app is affected. Restart the service after adding it, same as above.
+   Then restart the service, or just re-run `deploy\redeploy.bat`. The server
+   must be allowed to reach generativelanguage.googleapis.com.
+   - Use a key from a Google Cloud project **with billing switched on**. What is
+     sent includes the enquiry and the names of your customers, products and
+     yarns. Google's terms let it use what is sent with a free key to improve its
+     products, but not with a paid one.
+   - Never put the key in the code, on GitHub or in a chat. Whoever has it can use
+     it at your cost.
+   - It uses Gemini Flash-Lite. `GEMINI_MODEL="..."` picks another model.
+   - Claude can be used instead: leave GEMINI_API_KEY out and add
+     `ANTHROPIC_API_KEY="..."` with a key from console.anthropic.com.
+
+   Without either key the button still shows, but answers that AI filling is not
+   set up; nothing else is affected.
 
 5. **Set up the production database:**
    ```
